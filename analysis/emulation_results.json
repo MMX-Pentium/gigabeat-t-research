@@ -1,0 +1,41 @@
+[
+  {
+    "test": "OEMVerifyMemory",
+    "addr": "0x88128000",
+    "size": "0xda7d04",
+    "result": 1
+  },
+  {
+    "test": "OEMVerifyMemory",
+    "addr": "0x88069ca0",
+    "size": "0x8",
+    "result": 1
+  },
+  {
+    "test": "OEMVerifyMemory",
+    "addr": "0x0",
+    "size": "0xffffffff",
+    "result": 1
+  },
+  {
+    "test": "actual_record_load_block",
+    "stubs": [
+      "OEMReadData input delivery",
+      "flash-classifier return 0 for boot RAM"
+    ],
+    "reads": [
+      {
+        "destination": "0xa8069ca0",
+        "length": 8
+      }
+    ],
+    "sum": 945,
+    "checksum": 945,
+    "written": "0100a0e31eff2fe1"
+  },
+  {
+    "test": "RAM_only_modified_signature_function_entry",
+    "result": 1,
+    "limitation": "Unicorn executes uncached alias directly; real MMU/cache coherency and full boot unverified"
+  }
+]

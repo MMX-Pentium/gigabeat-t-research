@@ -1,0 +1,2 @@
+Gigabeat MTP transfer probe
+This is an inert text file. It contains no commands or firmware data.

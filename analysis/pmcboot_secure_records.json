@@ -1,0 +1,71 @@
+{
+  "start": 2147483648,
+  "size": 207740,
+  "end": 199055,
+  "trailing": 0,
+  "records": [
+    {
+      "offset": 15,
+      "address": 2147483648,
+      "length": 4,
+      "checksum": 491,
+      "actual_sum": 491
+    },
+    {
+      "offset": 31,
+      "address": 2147483712,
+      "length": 8,
+      "checksum": 768,
+      "actual_sum": 768
+    },
+    {
+      "offset": 51,
+      "address": 2147483720,
+      "length": 4,
+      "checksum": 356,
+      "actual_sum": 356
+    },
+    {
+      "offset": 67,
+      "address": 2147487744,
+      "length": 180876,
+      "checksum": 17138676,
+      "actual_sum": 17138676
+    },
+    {
+      "offset": 180955,
+      "address": 2147672064,
+      "length": 2680,
+      "checksum": 167823,
+      "actual_sum": 167823
+    },
+    {
+      "offset": 183647,
+      "address": 2147674744,
+      "length": 84,
+      "checksum": 2877,
+      "actual_sum": 2877
+    },
+    {
+      "offset": 183743,
+      "address": 2147674828,
+      "length": 48,
+      "checksum": 3516,
+      "actual_sum": 3516
+    },
+    {
+      "offset": 183803,
+      "address": 2147676160,
+      "length": 15228,
+      "checksum": 889153,
+      "actual_sum": 889153
+    },
+    {
+      "offset": 199043,
+      "address": 0,
+      "length": 2147487744,
+      "checksum": 0,
+      "terminal": true
+    }
+  ]
+}

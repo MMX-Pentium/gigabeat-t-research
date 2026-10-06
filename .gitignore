@@ -1,0 +1,18 @@
+# Original firmware and extracted proprietary modules
+/gbt_update_1_2_us/
+/gbt_update_1_2_us.exe
+# Generated native outputs / local transfer logs
+/tools/mtp-sender/build/
+/tools/mtp-sender/dist/
+/mtp-sender-windows-x64.zip
+*.jsonl
+__pycache__/
+*.pyc
+# Generated disassembly / downloaded reference material
+/analysis/*_strings.txt
+/analysis/boot_disasm.txt
+/analysis/updater/*.asm
+/analysis/historical/*.html
+/analysis/historical/GigabeatSInfo_saved.txt
+/analysis/historical/*.c
+/analysis/historical/README

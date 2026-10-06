@@ -1,0 +1,8 @@
+# gigabeat T解析・検証ツール
+
+- [ファームウェア解析レポート](analysis/REPORT.md)
+- [Windows用MTP送信ツール](tools/mtp-sender/README.md)
+
+MTPツールは`tools/mtp-sender/dist/mtp-send.exe`へビルドする。原ファームウェア・展開モジュール・生成EXEはGit管理から除外している。解析スクリプトの入力は作業フォルダーの`gbt_update_1_2_us`。
+
+静的解析や機器なしのテスト結果と、実機での確認済み事項を区別して記録する。現在gigabeat Tでの実転送・コード実行は未確認。

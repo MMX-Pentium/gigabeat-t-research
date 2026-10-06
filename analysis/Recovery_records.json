@@ -1,0 +1,155 @@
+{
+  "start": 2148007936,
+  "size": 1325132,
+  "end": 1300171,
+  "trailing": 0,
+  "records": [
+    {
+      "offset": 15,
+      "address": 2148007936,
+      "length": 4,
+      "checksum": 491,
+      "actual_sum": 491
+    },
+    {
+      "offset": 31,
+      "address": 2148008000,
+      "length": 8,
+      "checksum": 695,
+      "actual_sum": 695
+    },
+    {
+      "offset": 51,
+      "address": 2148008008,
+      "length": 4,
+      "checksum": 141,
+      "actual_sum": 141
+    },
+    {
+      "offset": 67,
+      "address": 2148012032,
+      "length": 289308,
+      "checksum": 29126564,
+      "actual_sum": 29126564
+    },
+    {
+      "offset": 289387,
+      "address": 2148301340,
+      "length": 21996,
+      "checksum": 2055299,
+      "actual_sum": 2055299
+    },
+    {
+      "offset": 311395,
+      "address": 2148327424,
+      "length": 56,
+      "checksum": 3522,
+      "actual_sum": 3522
+    },
+    {
+      "offset": 311463,
+      "address": 2148331520,
+      "length": 3096,
+      "checksum": 353525,
+      "actual_sum": 353525
+    },
+    {
+      "offset": 314571,
+      "address": 2148335616,
+      "length": 7012,
+      "checksum": 306496,
+      "actual_sum": 306496
+    },
+    {
+      "offset": 321595,
+      "address": 2148343808,
+      "length": 104,
+      "checksum": 5841,
+      "actual_sum": 5841
+    },
+    {
+      "offset": 321711,
+      "address": 2148343912,
+      "length": 84,
+      "checksum": 2930,
+      "actual_sum": 2930
+    },
+    {
+      "offset": 321807,
+      "address": 2148343996,
+      "length": 1480,
+      "checksum": 121878,
+      "actual_sum": 121878
+    },
+    {
+      "offset": 323299,
+      "address": 2148347904,
+      "length": 20348,
+      "checksum": 2031193,
+      "actual_sum": 2031193
+    },
+    {
+      "offset": 343659,
+      "address": 2148368252,
+      "length": 84,
+      "checksum": 4837,
+      "actual_sum": 4837
+    },
+    {
+      "offset": 343755,
+      "address": 2148368336,
+      "length": 36600,
+      "checksum": 3760578,
+      "actual_sum": 3760578
+    },
+    {
+      "offset": 380367,
+      "address": 2148405248,
+      "length": 4152,
+      "checksum": 445915,
+      "actual_sum": 445915
+    },
+    {
+      "offset": 384531,
+      "address": 2148413440,
+      "length": 65580,
+      "checksum": 6418559,
+      "actual_sum": 6418559
+    },
+    {
+      "offset": 450123,
+      "address": 2148483072,
+      "length": 237560,
+      "checksum": 24595926,
+      "actual_sum": 24595926
+    },
+    {
+      "offset": 687695,
+      "address": 2148720640,
+      "length": 254676,
+      "checksum": 31458002,
+      "actual_sum": 31458002
+    },
+    {
+      "offset": 942383,
+      "address": 2148975316,
+      "length": 245632,
+      "checksum": 30387370,
+      "actual_sum": 30387370
+    },
+    {
+      "offset": 1188027,
+      "address": 2149220948,
+      "length": 112120,
+      "checksum": 13294336,
+      "actual_sum": 13294336
+    },
+    {
+      "offset": 1300159,
+      "address": 0,
+      "length": 2148012032,
+      "checksum": 0,
+      "terminal": true
+    }
+  ]
+}

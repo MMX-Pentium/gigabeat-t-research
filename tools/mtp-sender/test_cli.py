@@ -1,0 +1,203 @@
+"""Device-free integration tests. Every send invocation forces --dry-run."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+
+EXE = Path(os.environ.get("MTP_SEND_EXE", Path(__file__).parent / "dist" / "mtp-send.exe")).resolve()
+FORMAT_SUFFIX = "-AE6C-4804-98BA-C57B46965FE7}"
+
+
+class CliTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not EXE.is_file():
+            raise RuntimeError(f"Build mtp-send.exe first: {EXE}")
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="mtp-cli-tests-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.payload = bytes(range(256)) * 300 + b"\x00\xff\r\n"
+        self.file = self.root / "日本語 binary sample.bin"
+        self.file.write_bytes(self.payload)
+        self.options = ["--device", "nonexistent-test-device", "--parent", "nonexistent-test-parent", "--file", str(self.file)]
+
+    def invoke(self, args):
+        # Do not introduce device enumeration or actual sends in this test suite.
+        if args and args[0] == "send":
+            self.assertIn("--dry-run", args)
+        else:
+            self.assertIn(args, ([], ["help"], ["--help"], ["-h"], ["unknown"], ["help", "--dry-run"]))
+        return subprocess.run([str(EXE), *args], cwd=self.root, capture_output=True, encoding="utf-8", errors="strict", timeout=20)
+
+    def send(self, extra=(), options=None):
+        return self.invoke(["send", "--dry-run", *(self.options if options is None else options), *extra])
+
+    def events(self, result):
+        self.assertEqual(result.stderr, "")
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def plan(self, result):
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        events = self.events(result)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "plan")
+        self.assertIs(events[0]["dry_run"], True)
+        return events[0]
+
+    def error(self, result, message=None, code=2):
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        events = self.events(result)
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["event"], "error")
+        if message:
+            self.assertIn(message, events[0]["message"])
+        if code == 2:
+            self.assertEqual(events[0]["hresult"], "0x80070057")
+        return events[0]
+
+    def test_help_aliases(self):
+        for args in ([], ["help"], ["--help"], ["-h"]):
+            with self.subTest(args=args):
+                result = self.invoke(args)
+                self.assertEqual(result.returncode, 0)
+                self.assertIn("dry-run", result.stdout)
+
+    def test_binary_hash_and_utf8_filename(self):
+        plan = self.plan(self.send())
+        self.assertEqual(plan["size"], len(self.payload))
+        self.assertEqual(plan["sha256"], hashlib.sha256(self.payload).hexdigest())
+        self.assertEqual(plan["name"], self.file.name)
+        self.assertEqual(Path(plan["file"]), self.file)
+        self.assertEqual(plan["device_selector"], "nonexistent-test-device")
+        self.assertEqual(plan["parent"], "nonexistent-test-parent")
+        self.assertIs(plan["verify"], False)
+        self.assertEqual(plan["format"].upper(), "{30000000" + FORMAT_SUFFIX)
+
+    def test_empty_file(self):
+        empty = self.root / "empty.bin"
+        empty.write_bytes(b"")
+        options = self.options[:-1] + [str(empty)]
+        plan = self.plan(self.send(options=options))
+        self.assertEqual(plan["size"], 0)
+        self.assertEqual(plan["sha256"], hashlib.sha256(b"").hexdigest())
+
+    def test_relative_file(self):
+        plan = self.plan(self.send(options=self.options[:-1] + [self.file.name]))
+        self.assertEqual(Path(plan["file"]), self.file)
+
+    def test_format_aliases_and_numeric_boundaries(self):
+        cases = {"generic": 0x3000, "unspecified": 0x3000, "firmware": 0xB802,
+                 "47106": 0xB802, "0xB802": 0xB802, "0XB802": 0xB802,
+                 "0": 0, "65535": 0xFFFF, "0xffff": 0xFFFF}
+        for value, code in cases.items():
+            with self.subTest(format=value):
+                plan = self.plan(self.send(["--format", value]))
+                self.assertEqual(plan["format"].upper(), "{" + f"{code << 16:08X}" + FORMAT_SUFFIX)
+
+    def test_custom_guid_and_verify_dry_run(self):
+        guid = "{12345678-1234-5678-9abc-def012345678}"
+        plan = self.plan(self.send(["--format", guid, "--verify"]))
+        self.assertEqual(plan["format"].lower(), guid)
+        self.assertIs(plan["verify"], True)
+
+    def test_invalid_formats(self):
+        for value in ("-1", "+1", "65536", "0x10000", "999999999999999999999999", "0x", "12junk", "firmwares", "{invalid-guid}"):
+            with self.subTest(format=value):
+                result = self.send(["--format", value])
+                events = self.events(result)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual([e["event"] for e in events], ["error"])
+
+    def test_destination_name_boundaries(self):
+        for name in ("probe.txt", "日本語 空白.txt", "a" * 254, "😀" * 127):
+            with self.subTest(name=name[:30]):
+                self.assertEqual(self.plan(self.send(["--name", name]))["name"], name)
+        for name in (".", "..", "a" * 255, "😀" * 128, "sub/file", "sub\\file", "C:probe", "a*b", "a?b", 'a"b', "a<b", "a>b", "a|b", "a\nb", "a\tb"):
+            with self.subTest(name=name[:30]):
+                self.error(self.send(["--name", name]), "Filename")
+
+    def test_json_escaping_arbitrary_identifiers(self):
+        selector = 'device\\name"日本語\t\n'
+        parent = 'parent\\"\r\n\t\x01'
+        plan = self.plan(self.send(options=["--device", selector, "--parent", parent, "--file", str(self.file)]))
+        self.assertEqual(plan["device_selector"], selector)
+        self.assertEqual(plan["parent"], parent)
+
+    def test_trailing_dot_space_and_dos_names(self):
+        for name in ("probe.", "probe ", "CON", "con.txt", "PRN.bin", "aux", "NUL", "COM1.bin", "com9", "LPT1", "lpt9.txt"):
+            with self.subTest(name=name):
+                self.error(self.send(["--name", name]))
+        for name in ("CONSOLE.txt", "COM0.txt", "COM10.txt", "LPT0", "LPT10", "my.con", ".hidden"):
+            with self.subTest(name=name):
+                self.assertEqual(self.plan(self.send(["--name", name]))["name"], name)
+
+    def test_log_must_not_modify_input_file(self):
+        for log in (str(self.file), self.file.name):
+            with self.subTest(log=log):
+                self.error(self.send(["--log", log]), "Log file must not be the input file")
+                self.assertEqual(self.file.read_bytes(), self.payload)
+
+    def test_log_must_not_modify_input_through_hard_link(self):
+        log = self.root / "input-hardlink.log"
+        try:
+            os.link(self.file, log)
+        except OSError as exc:
+            self.skipTest(f"Hard links unavailable on temporary volume: {exc}")
+        self.error(self.send(["--log", str(log)]), "Log file must not be the input file")
+        self.assertEqual(self.file.read_bytes(), self.payload)
+        self.assertEqual(log.read_bytes(), self.payload)
+
+    def test_required_options(self):
+        for key in ("--file", "--device", "--parent"):
+            options = list(self.options)
+            index = options.index(key)
+            del options[index:index + 2]
+            with self.subTest(key=key):
+                self.error(self.send(options=options), "Required option: " + key)
+
+    def test_missing_option_values(self):
+        for key in ("--file", "--device", "--parent", "--name", "--format", "--log"):
+            for suffix in ([key], [key, ""], [key, "--verify"]):
+                with self.subTest(suffix=suffix):
+                    self.error(self.send(options=suffix), "Missing option value: " + key)
+
+    def test_duplicate_and_unknown_options(self):
+        for extra in (["--dry-run"], ["--verify", "--verify"], ["--file", str(self.file)], ["--device", "0"], ["--parent", "DEVICE"]):
+            with self.subTest(extra=extra):
+                self.error(self.send(extra), "Duplicate option")
+        self.error(self.send(["--unknown"]), "Unknown option")
+        self.error(self.invoke(["unknown"]), "Unknown command")
+        self.error(self.invoke(["help", "--dry-run"]), "Unknown option")
+
+    def test_missing_or_directory_input(self):
+        for path in (self.root / "missing.bin", self.root):
+            with self.subTest(path=path):
+                self.error(self.send(options=self.options[:-1] + [str(path)]), "Open local file", code=1)
+
+    def test_log_utf8_matches_stdout_and_appends(self):
+        log = self.root / "日本語 log.jsonl"
+        first = self.send(["--log", str(log)])
+        second = self.send(["--log", str(log), "--name", "second.txt"])
+        self.plan(first)
+        self.plan(second)
+        self.assertEqual(log.read_bytes(), (first.stdout + second.stdout).encode("utf-8"))
+
+    def test_errors_written_to_log(self):
+        log = self.root / "error.jsonl"
+        result = self.send(["--log", str(log), "--name", "../bad"])
+        self.error(result, "Filename")
+        self.assertEqual(log.read_bytes(), result.stdout.encode("utf-8"))
+
+    def test_unwritable_log_path(self):
+        result = self.send(["--log", str(self.root / "missing-folder" / "log.jsonl")])
+        self.error(result, "Cannot open log file", code=1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

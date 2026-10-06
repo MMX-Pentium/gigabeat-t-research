@@ -1,0 +1,355 @@
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <portabledeviceapi.h>
+#include <portabledevice.h>
+#include <wrl/client.h>
+#include <bcrypt.h>
+#include <algorithm>
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <vector>
+
+using Microsoft::WRL::ComPtr;
+namespace fs = std::filesystem;
+
+struct Failure : std::runtime_error {
+    HRESULT code;
+    Failure(const std::string& message, HRESULT hr = E_FAIL) : std::runtime_error(message), code(hr) {}
+};
+void check(HRESULT hr, const char* operation) { if (FAILED(hr)) throw Failure(operation, hr); }
+std::string utf8(const std::wstring& text) {
+    if (text.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), (int)text.size(), nullptr, 0, nullptr, nullptr);
+    if (!n) throw Failure("Invalid Unicode text", HRESULT_FROM_WIN32(GetLastError()));
+    std::string result(n, '\0');
+    WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text.data(), (int)text.size(), result.data(), n, nullptr, nullptr);
+    return result;
+}
+std::string quote(const std::string& s) {
+    std::ostringstream out; out << '"';
+    for (unsigned char c : s) {
+        switch (c) {
+        case '"': out << "\\\""; break; case '\\': out << "\\\\"; break;
+        case '\n': out << "\\n"; break; case '\r': out << "\\r"; break; case '\t': out << "\\t"; break;
+        default: if (c < 32) out << "\\u" << std::hex << std::setw(4) << std::setfill('0') << (int)c << std::dec;
+                 else out << (char)c;
+        }
+    }
+    out << '"'; return out.str();
+}
+std::string q(const std::wstring& s) { return quote(utf8(s)); }
+std::string hexhr(HRESULT hr) { std::ostringstream s; s << "0x" << std::hex << std::uppercase << std::setw(8) << std::setfill('0') << (unsigned long)hr; return s.str(); }
+std::wstring guidtext(const GUID& guid) { wchar_t s[40]{}; StringFromGUID2(guid, s, 40); return s; }
+std::ofstream logfile;
+void emit(const std::string& line) { std::cout << line << '\n'; if (logfile.is_open()) { logfile << line << '\n'; logfile.flush(); } }
+std::atomic_bool cancelled{false};
+BOOL WINAPI consoleHandler(DWORD event) { if (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) { cancelled = true; return TRUE; } return FALSE; }
+void cancellation() { if (cancelled) throw Failure("Transfer interrupted", HRESULT_FROM_WIN32(ERROR_CANCELLED)); }
+
+template<class T> ComPtr<T> create(REFCLSID clsid) {
+    ComPtr<T> object; check(CoCreateInstance(clsid, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&object)), "CoCreateInstance"); return object;
+}
+struct Apartment {
+    Apartment() { check(CoInitializeEx(nullptr, COINIT_MULTITHREADED), "CoInitializeEx"); }
+    ~Apartment() { CoUninitialize(); }
+};
+struct Memory {
+    PWSTR value = nullptr;
+    ~Memory() { CoTaskMemFree(value); }
+};
+struct File {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    explicit File(const fs::path& path) {
+        handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) throw Failure("Open local file", HRESULT_FROM_WIN32(GetLastError()));
+    }
+    ~File() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+    ULONGLONG size() {
+        LARGE_INTEGER n{}; if (!GetFileSizeEx(handle, &n)) throw Failure("GetFileSizeEx", HRESULT_FROM_WIN32(GetLastError()));
+        if (GetFileType(handle) != FILE_TYPE_DISK) throw Failure("Input must be a regular file", E_INVALIDARG);
+        return n.QuadPart;
+    }
+    DWORD read(BYTE* data, DWORD n) {
+        DWORD got{}; if (!ReadFile(handle, data, n, &got, nullptr)) throw Failure("Read local file", HRESULT_FROM_WIN32(GetLastError())); return got;
+    }
+    void rewind() { LARGE_INTEGER zero{}; if (!SetFilePointerEx(handle, zero, nullptr, FILE_BEGIN)) throw Failure("Rewind local file", HRESULT_FROM_WIN32(GetLastError())); }
+};
+struct Hash {
+    BCRYPT_ALG_HANDLE algorithm{}; BCRYPT_HASH_HANDLE hash{};
+    Hash() {
+        check((HRESULT)BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0), "BCryptOpenAlgorithmProvider");
+        auto status = BCryptCreateHash(algorithm, &hash, nullptr, 0, nullptr, 0, 0);
+        if (status < 0) { BCryptCloseAlgorithmProvider(algorithm, 0); algorithm = nullptr; check((HRESULT)status, "BCryptCreateHash"); }
+    }
+    ~Hash() { if (hash) BCryptDestroyHash(hash); if (algorithm) BCryptCloseAlgorithmProvider(algorithm, 0); }
+    void add(const BYTE* b, ULONG n) { check((HRESULT)BCryptHashData(hash, const_cast<PUCHAR>(b), n, 0), "BCryptHashData"); }
+    std::string finish() { BYTE digest[32]; check((HRESULT)BCryptFinishHash(hash, digest, 32, 0), "BCryptFinishHash"); std::ostringstream s; for (BYTE b : digest) s << std::hex << std::setw(2) << std::setfill('0') << (int)b; return s.str(); }
+};
+std::string hashfile(File& f) { Hash h; std::vector<BYTE> b(65536); DWORD n; while ((n = f.read(b.data(), (DWORD)b.size()))) { cancellation(); h.add(b.data(), n); } f.rewind(); return h.finish(); }
+
+struct Args {
+    std::wstring command;
+    std::map<std::wstring, std::wstring> values;
+    bool dry = false, verify = false;
+    std::wstring get(const std::wstring& key, const std::wstring& fallback = L"") const {
+        auto i = values.find(key); return i == values.end() ? fallback : i->second;
+    }
+    std::wstring required(const std::wstring& key) const { auto v = get(key); if (v.empty()) throw Failure("Required option: " + utf8(key), E_INVALIDARG); return v; }
+};
+Args parse(int argc, wchar_t** argv) {
+    Args a; a.command = argc < 2 ? L"help" : argv[1];
+    if (a.command == L"--help" || a.command == L"-h") a.command = L"help";
+    const std::map<std::wstring, std::vector<std::wstring>> allowed{
+        {L"help", {}}, {L"devices", {L"--log"}},
+        {L"ls", {L"--device", L"--parent", L"--log"}},
+        {L"inspect", {L"--device", L"--object", L"--log"}},
+        {L"send", {L"--device", L"--parent", L"--file", L"--name", L"--format", L"--log", L"--dry-run", L"--verify"}}
+    };
+    auto cmd = allowed.find(a.command); if (cmd == allowed.end()) throw Failure("Unknown command", E_INVALIDARG);
+    for (int i = 2; i < argc; ++i) {
+        std::wstring key = argv[i];
+        if (std::find(cmd->second.begin(), cmd->second.end(), key) == cmd->second.end()) throw Failure("Unknown option: " + utf8(key), E_INVALIDARG);
+        if (a.values.count(key)) throw Failure("Duplicate option: " + utf8(key), E_INVALIDARG);
+        if (key == L"--dry-run" || key == L"--verify") { a.values[key] = L"true"; if (key == L"--dry-run") a.dry = true; else a.verify = true; }
+        else { if (++i == argc || std::wstring(argv[i]).empty() || std::wstring(argv[i]).rfind(L"--", 0) == 0) throw Failure("Missing option value: " + utf8(key), E_INVALIDARG); a.values[key] = argv[i]; }
+    }
+    return a;
+}
+GUID format(const std::wstring& text) {
+    if (text == L"generic" || text == L"unspecified") return WPD_OBJECT_FORMAT_UNSPECIFIED;
+    if (text == L"firmware") return GUID{0xb8020000, 0xae6c, 0x4804, {0x98,0xba,0xc5,0x7b,0x46,0x96,0x5f,0xe7}};
+    if (!text.empty() && text.front() == L'{') { GUID g{}; check(CLSIDFromString(text.c_str(), &g), "Parse format GUID"); return g; }
+    if (text.empty() || text.front() == L'-' || text.front() == L'+') throw Failure("Invalid MTP format code", E_INVALIDARG);
+    size_t end{}; unsigned long n{};
+    try { n = std::stoul(text, &end, text.rfind(L"0x",0) == 0 || text.rfind(L"0X",0) == 0 ? 16 : 10); }
+    catch (...) { throw Failure("Invalid MTP format code", E_INVALIDARG); }
+    if (end != text.size() || n > 0xffff) throw Failure("MTP format code must be 0..65535", E_INVALIDARG);
+    return GUID{(ULONG)(n << 16), 0xae6c, 0x4804, {0x98,0xba,0xc5,0x7b,0x46,0x96,0x5f,0xe7}};
+}
+void filename(const std::wstring& s) {
+    if (s.empty() || s == L"." || s == L".." || s.size() > 254) throw Failure("Filename must contain 1..254 UTF-16 units", E_INVALIDARG);
+    for (wchar_t c : s) if (c < 32 || std::wstring(L"\\/:*?\"<>|").find(c) != std::wstring::npos) throw Failure("Filename must not contain a path or reserved characters", E_INVALIDARG);
+    if (s.back() == L'.' || s.back() == L' ') throw Failure("Filename must not end with a dot or space", E_INVALIDARG);
+    std::wstring stem = s.substr(0,s.find(L'.'));
+    std::transform(stem.begin(),stem.end(),stem.begin(),[](wchar_t c){return (wchar_t)towupper(c);});
+    if (stem == L"CON" || stem == L"PRN" || stem == L"AUX" || stem == L"NUL" ||
+        (stem.size() == 4 && (stem.substr(0,3) == L"COM" || stem.substr(0,3) == L"LPT") && stem[3] >= L'1' && stem[3] <= L'9'))
+        throw Failure("Reserved DOS filename", E_INVALIDARG);
+    utf8(s); // rejects unpaired UTF-16 surrogates
+}
+
+struct DeviceInfo { std::wstring id, name; };
+std::vector<DeviceInfo> devices() {
+    auto manager = create<IPortableDeviceManager>(CLSID_PortableDeviceManager);
+    check(manager->RefreshDeviceList(), "RefreshDeviceList");
+    DWORD count{}; check(manager->GetDevices(nullptr, &count), "GetDevices count");
+    std::vector<PWSTR> ids(count, nullptr); std::vector<DeviceInfo> output;
+    if (!count) return output;
+    HRESULT hr = manager->GetDevices(ids.data(), &count);
+    if (hr == S_FALSE) { for (auto s : ids) CoTaskMemFree(s); throw Failure("Device list changed; retry devices", HRESULT_FROM_WIN32(ERROR_MORE_DATA)); }
+    if (FAILED(hr)) { for (auto s : ids) CoTaskMemFree(s); check(hr, "GetDevices (device list changed; retry)"); }
+    try {
+        for (DWORD i = 0; i < count; ++i) {
+            if (!ids[i]) continue;
+            std::wstring name; DWORD chars{};
+            if (SUCCEEDED(manager->GetDeviceFriendlyName(ids[i], nullptr, &chars)) && chars) {
+                std::vector<wchar_t> buffer(chars);
+                if (SUCCEEDED(manager->GetDeviceFriendlyName(ids[i], buffer.data(), &chars))) name = buffer.data();
+            }
+            output.push_back({ids[i],name});
+        }
+    } catch (...) { for (auto s : ids) CoTaskMemFree(s); throw; }
+    for (auto s : ids) CoTaskMemFree(s);
+    return output;
+}
+std::wstring selectDevice(const std::wstring& selector) {
+    auto all = devices(); if (all.empty()) throw Failure("No WPD devices connected", HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+    bool numeric = !selector.empty() && std::all_of(selector.begin(), selector.end(), [](wchar_t c){return c>=L'0' && c<=L'9';});
+    if (numeric) {
+        size_t index; try { index = std::stoull(selector); } catch (...) { throw Failure("Invalid device index", E_INVALIDARG); }
+        if (index >= all.size()) throw Failure("Device index out of range", E_INVALIDARG); return all[index].id;
+    }
+    for (const auto& d : all) if (d.id == selector) return d.id;
+    throw Failure("Device ID not found; run devices again", HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+}
+std::wstring stringvalue(IPortableDeviceValues* values, REFPROPERTYKEY key) {
+    Memory s; if (FAILED(values->GetStringValue(key, &s.value))) return L""; return s.value ? s.value : L"";
+}
+struct Object { std::wstring id, parent, name, original; GUID type{}, format{}; ULONGLONG size{}; bool hasSize = false; };
+struct Device {
+    ComPtr<IPortableDevice> portable;
+    ComPtr<IPortableDeviceContent> content;
+    ComPtr<IPortableDeviceProperties> properties;
+    explicit Device(const std::wstring& id, bool write) {
+        auto info = create<IPortableDeviceValues>(CLSID_PortableDeviceValues);
+        check(info->SetStringValue(WPD_CLIENT_NAME, L"Gigabeat MTP Sender"), "Client name");
+        check(info->SetUnsignedIntegerValue(WPD_CLIENT_MAJOR_VERSION, 1), "Client version");
+        check(info->SetUnsignedIntegerValue(WPD_CLIENT_MINOR_VERSION, 0), "Client version");
+        check(info->SetUnsignedIntegerValue(WPD_CLIENT_REVISION, 0), "Client version");
+        check(info->SetUnsignedIntegerValue(WPD_CLIENT_DESIRED_ACCESS, write ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ), "Client access");
+        portable = create<IPortableDevice>(CLSID_PortableDeviceFTM);
+        check(portable->Open(id.c_str(), info.Get()), "Open WPD device");
+        check(portable->Content(&content), "Content"); check(content->Properties(&properties), "Properties");
+    }
+    ~Device() { if (portable) portable->Close(); }
+    Object object(const std::wstring& id) {
+        auto keys = create<IPortableDeviceKeyCollection>(CLSID_PortableDeviceKeyCollection);
+        for (const auto& k : {WPD_OBJECT_ID,WPD_OBJECT_PARENT_ID,WPD_OBJECT_NAME,WPD_OBJECT_ORIGINAL_FILE_NAME,WPD_OBJECT_CONTENT_TYPE,WPD_OBJECT_FORMAT,WPD_OBJECT_SIZE}) check(keys->Add(k), "Add object key");
+        ComPtr<IPortableDeviceValues> values; check(properties->GetValues(id.c_str(), keys.Get(), &values), "Get object properties");
+        Object o; o.id = stringvalue(values.Get(), WPD_OBJECT_ID);
+        if (o.id.empty()) throw Failure("Object does not exist or cannot be read", HRESULT_FROM_WIN32(ERROR_NOT_FOUND));
+        o.parent = stringvalue(values.Get(), WPD_OBJECT_PARENT_ID); o.name = stringvalue(values.Get(), WPD_OBJECT_NAME);
+        o.original = stringvalue(values.Get(), WPD_OBJECT_ORIGINAL_FILE_NAME);
+        values->GetGuidValue(WPD_OBJECT_CONTENT_TYPE, &o.type); values->GetGuidValue(WPD_OBJECT_FORMAT, &o.format);
+        o.hasSize = SUCCEEDED(values->GetUnsignedLargeIntegerValue(WPD_OBJECT_SIZE, &o.size)); return o;
+    }
+    std::vector<Object> children(const std::wstring& parent) {
+        ComPtr<IEnumPortableDeviceObjectIDs> enumeration;
+        check(content->EnumObjects(0, parent.c_str(), nullptr, &enumeration), "EnumObjects");
+        std::vector<Object> result;
+        for (;;) {
+            cancellation(); Memory id; DWORD got{}; HRESULT hr = enumeration->Next(1, &id.value, &got);
+            check(hr, "EnumObjects.Next"); if (!got) break;
+            if (!id.value) throw Failure("Device returned a null object ID");
+            result.push_back(object(id.value));
+        }
+        return result;
+    }
+};
+std::string objectjson(const Object& o) {
+    return "{\"id\":"+q(o.id)+",\"parent\":"+q(o.parent)+",\"name\":"+q(o.name)+",\"filename\":"+q(o.original)+",\"content_type\":"+q(guidtext(o.type))+",\"format\":"+q(guidtext(o.format))+",\"size\":"+(o.hasSize?std::to_string(o.size):"null")+"}";
+}
+DWORD bufferSize(DWORD n) { return n ? std::clamp(n, (DWORD)4096, (DWORD)(1024*1024)) : 65536; }
+void writeAll(IStream* stream, const BYTE* buffer, ULONG count) {
+    ULONG offset = 0;
+    while (offset < count) {
+        cancellation(); ULONG written{};
+        check(stream->Write(buffer+offset,count-offset,&written), "Write MTP data");
+        if (!written || written > count-offset) throw Failure("Invalid/zero-byte stream write", STG_E_WRITEFAULT);
+        offset += written;
+    }
+}
+std::pair<ULONGLONG,std::string> readback(Device& device, const std::wstring& id) {
+    ComPtr<IPortableDeviceResources> resources; check(device.content->Transfer(&resources), "Transfer resources");
+    ComPtr<IStream> stream; DWORD optimal{}; check(resources->GetStream(id.c_str(), WPD_RESOURCE_DEFAULT, STGM_READ, &optimal, &stream), "Open read-back stream");
+    std::vector<BYTE> buffer(bufferSize(optimal)); Hash hash; ULONGLONG total{};
+    for (;;) {
+        cancellation(); ULONG got{}; HRESULT hr = stream->Read(buffer.data(), (ULONG)buffer.size(), &got); check(hr, "Read-back");
+        if (got > buffer.size()) throw Failure("Invalid read-back byte count", STG_E_READFAULT);
+        if (got) { hash.add(buffer.data(), got); total += got; } if (!got) break;
+    }
+    return {total,hash.finish()};
+}
+void send(const Args& a) {
+    fs::path path = fs::absolute(a.required(L"--file"));
+    std::wstring name = a.get(L"--name",path.filename().wstring()); filename(name);
+    GUID selectedFormat = format(a.get(L"--format",L"generic"));
+    auto parent = a.required(L"--parent"); auto selector = a.required(L"--device");
+    File input(path); ULONGLONG size = input.size(); auto digest = hashfile(input);
+    emit("{\"event\":\"plan\",\"dry_run\":"+std::string(a.dry?"true":"false")+",\"device_selector\":"+q(selector)+",\"parent\":"+q(parent)+",\"file\":"+q(path.wstring())+",\"name\":"+q(name)+",\"size\":"+std::to_string(size)+",\"sha256\":"+quote(digest)+",\"format\":"+q(guidtext(selectedFormat))+",\"content_type\":"+q(guidtext(WPD_CONTENT_TYPE_GENERIC_FILE))+",\"verify\":"+(a.verify?"true":"false")+"}");
+    if (a.dry) return; // no COM initialization or device access
+    Apartment apartment; auto id = selectDevice(selector); Device device(id,true);
+    auto target = device.object(parent);
+    if (target.type != WPD_CONTENT_TYPE_FOLDER && target.type != WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT) throw Failure("Parent must be a folder or storage functional object", E_INVALIDARG);
+    for (const auto& child : device.children(parent)) {
+        const auto& existingName = child.original.empty() ? child.name : child.original;
+        if (CompareStringOrdinal(existingName.c_str(), -1, name.c_str(), -1, TRUE) == CSTR_EQUAL) throw Failure("Same-name object already exists; choose another name (no automatic deletion)", HRESULT_FROM_WIN32(ERROR_FILE_EXISTS));
+    }
+    auto values = create<IPortableDeviceValues>(CLSID_PortableDeviceValues);
+    check(values->SetStringValue(WPD_OBJECT_PARENT_ID,parent.c_str()), "Set parent");
+    check(values->SetStringValue(WPD_OBJECT_NAME,name.c_str()), "Set name");
+    check(values->SetStringValue(WPD_OBJECT_ORIGINAL_FILE_NAME,name.c_str()), "Set filename");
+    check(values->SetUnsignedLargeIntegerValue(WPD_OBJECT_SIZE,size), "Set size");
+    check(values->SetGuidValue(WPD_OBJECT_CONTENT_TYPE,WPD_CONTENT_TYPE_GENERIC_FILE), "Set content type");
+    check(values->SetGuidValue(WPD_OBJECT_FORMAT,selectedFormat), "Set format");
+    ComPtr<IStream> stream; DWORD optimal{};
+    check(device.content->CreateObjectWithPropertiesAndData(values.Get(), &stream, &optimal, nullptr), "CreateObjectWithPropertiesAndData (format/parent may be unsupported)");
+    bool committed = false, commitAttempted = false;
+    try {
+        ComPtr<IPortableDeviceDataStream> data; check(stream.As(&data), "Query data stream");
+        std::vector<BYTE> buffer(bufferSize(optimal)); Hash transferred; ULONGLONG total{}; ULONGLONG lastProgress{};
+        for (;;) {
+            cancellation(); DWORD got = input.read(buffer.data(), (DWORD)buffer.size()); if (!got) break;
+            if (total + got > size) throw Failure("Local file grew while sending");
+            transferred.add(buffer.data(),got);
+            writeAll(stream.Get(),buffer.data(),got);
+            total += got;
+            if (total-lastProgress >= 1024*1024 || total == size) { emit("{\"event\":\"progress\",\"bytes\":"+std::to_string(total)+",\"total\":"+std::to_string(size)+"}"); lastProgress = total; }
+        }
+        if (total != size || transferred.finish() != digest) throw Failure("Local content changed; transfer not committed");
+        cancellation(); commitAttempted = true;
+        check(stream->Commit(STGC_DEFAULT), "Commit MTP transfer (device state may be uncertain)"); committed = true;
+        Memory objectID; HRESULT hr = data->GetObjectID(&objectID.value);
+        if (FAILED(hr) || !objectID.value || !*objectID.value) {
+            emit("{\"event\":\"committed\",\"device\":"+q(id)+",\"object_id\":null,\"size\":"+std::to_string(total)+",\"sha256\":"+quote(digest)+"}");
+            throw Failure("Commit succeeded but no object ID; file may already be present", FAILED(hr)?hr:E_FAIL);
+        }
+        std::wstring created = objectID.value;
+        emit("{\"event\":\"committed\",\"device\":"+q(id)+",\"object_id\":"+q(created)+",\"size\":"+std::to_string(total)+",\"sha256\":"+quote(digest)+"}");
+        if (a.verify) {
+            auto actual = readback(device,created);
+            bool match = actual.first == size && actual.second == digest;
+            emit("{\"event\":\"verified\",\"object_id\":"+q(created)+",\"match\":"+(match?"true":"false")+",\"size\":"+std::to_string(actual.first)+",\"sha256\":"+quote(actual.second)+"}");
+            if (!match) throw Failure("Read-back differs; committed file remains on device", HRESULT_FROM_WIN32(ERROR_CRC));
+        }
+    } catch (...) {
+        if (commitAttempted && !committed) emit("{\"event\":\"commit_uncertain\",\"note\":\"Commit failed; file may already be present. Inspect before retrying\"}");
+        if (!committed) { HRESULT revert = stream->Revert(); emit("{\"event\":\"revert\",\"hresult\":"+quote(hexhr(revert))+"}"); }
+        else emit("{\"event\":\"post_commit_error\",\"note\":\"File was committed; inspect before retrying\"}");
+        throw;
+    }
+}
+void help() {
+    std::cout << "Gigabeat MTP Sender 1.0 (Windows WPD, UTF-8 JSON Lines)\n"
+        "  mtp-send devices [--log FILE]\n"
+        "  mtp-send ls --device INDEX|PNP_ID [--parent OBJECT_ID] [--log FILE]\n"
+        "  mtp-send inspect --device INDEX|PNP_ID --object OBJECT_ID [--log FILE]\n"
+        "  mtp-send send --device INDEX|PNP_ID --parent OBJECT_ID --file FILE\n"
+        "      [--name NAME] [--format generic|firmware|0xNNNN|{GUID}]\n"
+        "      [--dry-run] [--verify] [--log FILE]\n"
+        "Default format: unspecified (0x3000). Firmware: 0xB802.\n"
+        "ls defaults to DEVICE. Use returned object IDs, not filesystem paths.\n"
+        "dry-run checks local file and emits plan without contacting a device.\n"
+        "No reset, format, automatic delete, or same-name replacement.\n";
+}
+int wmain(int argc, wchar_t** argv) {
+    SetConsoleOutputCP(CP_UTF8); SetConsoleCtrlHandler(consoleHandler,TRUE);
+    try {
+        Args a = parse(argc,argv);
+        auto log = a.get(L"--log");
+        if (!log.empty() && a.command == L"send") {
+            fs::path input = a.required(L"--file");
+            if (fs::exists(input) && fs::exists(fs::path(log)) && fs::equivalent(input,fs::path(log)))
+                throw Failure("Log file must not be the input file", E_INVALIDARG);
+        }
+        if (!log.empty()) { logfile.open(fs::path(log),std::ios::app|std::ios::binary); if (!logfile) throw Failure("Cannot open log file"); }
+        if (a.command == L"help") { help(); return 0; }
+        if (a.command == L"send") { send(a); return 0; }
+        if (a.command != L"devices") a.required(L"--device");
+        if (a.command == L"inspect") a.required(L"--object");
+        Apartment apartment;
+        if (a.command == L"devices") {
+            auto all = devices(); std::string json = "{\"event\":\"devices\",\"devices\":[";
+            for (size_t i = 0; i < all.size(); ++i) { if (i) json += ','; json += "{\"index\":"+std::to_string(i)+",\"id\":"+q(all[i].id)+",\"name\":"+q(all[i].name)+"}"; }
+            emit(json+"]}"); return 0;
+        }
+        auto id = selectDevice(a.required(L"--device")); Device device(id,false);
+        if (a.command == L"inspect") emit("{\"event\":\"object\",\"object\":"+objectjson(device.object(a.required(L"--object")))+"}");
+        else {
+            auto parent = a.get(L"--parent",L"DEVICE"); device.object(parent); auto children = device.children(parent);
+            std::string json = "{\"event\":\"objects\",\"device\":"+q(id)+",\"parent\":"+q(parent)+",\"objects\":[";
+            for (size_t i=0;i<children.size();++i) { if (i) json+=','; json+=objectjson(children[i]); } emit(json+"]}");
+        }
+        return 0;
+    } catch (const Failure& e) {
+        emit("{\"event\":\"error\",\"message\":"+quote(e.what())+",\"hresult\":"+quote(hexhr(e.code))+"}");
+        return e.code == E_INVALIDARG ? 2 : 1;
+    } catch (const std::exception& e) { emit("{\"event\":\"error\",\"message\":"+quote(e.what())+"}"); return 1; }
+}
