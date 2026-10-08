@@ -1,0 +1,9 @@
+REGEDIT4
+
+; gigabeat T / EfonVNC Server (winvnc.exe) の認証を無効にする
+; 保存先: HKEY_CURRENT_USER\Software\RealVNC\WinVNC4
+; 値:     SecurityTypes (REG_SZ) = "None"
+; "None" は RFB のセキュリティ種別 1 (認証なし) に対応する。
+
+[HKEY_CURRENT_USER\Software\RealVNC\WinVNC4]
+"SecurityTypes"="None"
