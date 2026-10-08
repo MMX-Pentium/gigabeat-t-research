@@ -1,4 +1,4 @@
-param([string]$Device = '0', [string]$Parent = 's10001', [switch]$NoBootScript, [switch]$DryRun)
+﻿param([string]$Device = '0', [string]$Parent = 's10001', [switch]$NoBootScript, [switch]$DryRun)
 $ErrorActionPreference = 'Stop'
 $sender = Join-Path $PSScriptRoot '../mtp-sender/dist/mtp-send.exe'
 $executable = Join-Path $PSScriptRoot 'generated/RegEdit.exe'
