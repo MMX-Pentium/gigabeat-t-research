@@ -48,7 +48,11 @@ std::string q(const std::wstring& s) { return quote(utf8(s)); }
 std::string hexhr(HRESULT hr) { std::ostringstream s; s << "0x" << std::hex << std::uppercase << std::setw(8) << std::setfill('0') << (unsigned long)hr; return s.str(); }
 std::wstring guidtext(const GUID& guid) { wchar_t s[40]{}; StringFromGUID2(guid, s, 40); return s; }
 std::ofstream logfile;
-void emit(const std::string& line) { std::cout << line << '\n'; if (logfile.is_open()) { logfile << line << '\n'; logfile.flush(); } }
+bool jsonOutput = false;
+void emit(const std::string& line, const std::string& human = "") {
+    std::cout << (jsonOutput ? line : human) << '\n';
+    if (logfile.is_open()) { logfile << line << '\n'; logfile.flush(); }
+}
 std::atomic_bool cancelled{false};
 BOOL WINAPI consoleHandler(DWORD event) { if (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT) { cancelled = true; return TRUE; } return FALSE; }
 void cancellation() { if (cancelled) throw Failure("Transfer interrupted", HRESULT_FROM_WIN32(ERROR_CANCELLED)); }
@@ -110,14 +114,15 @@ Args parse(int argc, wchar_t** argv) {
         {L"help", {}}, {L"devices", {L"--log"}},
         {L"ls", {L"--device", L"--parent", L"--log"}},
         {L"inspect", {L"--device", L"--object", L"--log"}},
+        {L"download", {L"--device", L"--object", L"--output", L"--log"}},
         {L"send", {L"--device", L"--parent", L"--file", L"--name", L"--format", L"--log", L"--dry-run", L"--verify"}}
     };
     auto cmd = allowed.find(a.command); if (cmd == allowed.end()) throw Failure("Unknown command", E_INVALIDARG);
     for (int i = 2; i < argc; ++i) {
         std::wstring key = argv[i];
-        if (std::find(cmd->second.begin(), cmd->second.end(), key) == cmd->second.end()) throw Failure("Unknown option: " + utf8(key), E_INVALIDARG);
+        if (key != L"--json" && std::find(cmd->second.begin(), cmd->second.end(), key) == cmd->second.end()) throw Failure("Unknown option: " + utf8(key), E_INVALIDARG);
         if (a.values.count(key)) throw Failure("Duplicate option: " + utf8(key), E_INVALIDARG);
-        if (key == L"--dry-run" || key == L"--verify") { a.values[key] = L"true"; if (key == L"--dry-run") a.dry = true; else a.verify = true; }
+        if (key == L"--dry-run" || key == L"--verify" || key == L"--json") { a.values[key] = L"true"; if (key == L"--dry-run") a.dry = true; else if (key == L"--verify") a.verify = true; }
         else { if (++i == argc || std::wstring(argv[i]).empty() || std::wstring(argv[i]).rfind(L"--", 0) == 0) throw Failure("Missing option value: " + utf8(key), E_INVALIDARG); a.values[key] = argv[i]; }
     }
     return a;
@@ -191,7 +196,7 @@ struct Device {
         auto info = create<IPortableDeviceValues>(CLSID_PortableDeviceValues);
         check(info->SetStringValue(WPD_CLIENT_NAME, L"Gigabeat MTP Sender"), "Client name");
         check(info->SetUnsignedIntegerValue(WPD_CLIENT_MAJOR_VERSION, 1), "Client version");
-        check(info->SetUnsignedIntegerValue(WPD_CLIENT_MINOR_VERSION, 0), "Client version");
+        check(info->SetUnsignedIntegerValue(WPD_CLIENT_MINOR_VERSION, 1), "Client version");
         check(info->SetUnsignedIntegerValue(WPD_CLIENT_REVISION, 0), "Client version");
         check(info->SetUnsignedIntegerValue(WPD_CLIENT_DESIRED_ACCESS, write ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ), "Client access");
         portable = create<IPortableDevice>(CLSID_PortableDeviceFTM);
@@ -226,6 +231,18 @@ struct Device {
 std::string objectjson(const Object& o) {
     return "{\"id\":"+q(o.id)+",\"parent\":"+q(o.parent)+",\"name\":"+q(o.name)+",\"filename\":"+q(o.original)+",\"content_type\":"+q(guidtext(o.type))+",\"format\":"+q(guidtext(o.format))+",\"size\":"+(o.hasSize?std::to_string(o.size):"null")+"}";
 }
+std::string display(std::wstring text) {
+    for (auto& c : text) if (c < 32 || c == 127) c = L' ';
+    return utf8(text);
+}
+std::string objecthuman(const Object& o, bool detail = false) {
+    std::string kind = o.type == WPD_CONTENT_TYPE_FOLDER ? "フォルダー" :
+        o.type == WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT ? "機能・ストレージ" : "ファイル";
+    std::string result = "["+kind+"] "+display(o.original.empty()?o.name:o.original)+"\n  ID: "+display(o.id);
+    if (o.hasSize) result += "\n  サイズ: "+std::to_string(o.size)+" バイト";
+    if (detail) result += "\n  親ID: "+display(o.parent)+"\n  形式: "+utf8(guidtext(o.format))+"\n  コンテンツ種別: "+utf8(guidtext(o.type));
+    return result;
+}
 DWORD bufferSize(DWORD n) { return n ? std::clamp(n, (DWORD)4096, (DWORD)(1024*1024)) : 65536; }
 void writeAll(IStream* stream, const BYTE* buffer, ULONG count) {
     ULONG offset = 0;
@@ -247,13 +264,15 @@ std::pair<ULONGLONG,std::string> readback(Device& device, const std::wstring& id
     }
     return {total,hash.finish()};
 }
+#include "download.h"
+
 void send(const Args& a) {
     fs::path path = fs::absolute(a.required(L"--file"));
     std::wstring name = a.get(L"--name",path.filename().wstring()); filename(name);
     GUID selectedFormat = format(a.get(L"--format",L"generic"));
     auto parent = a.required(L"--parent"); auto selector = a.required(L"--device");
     File input(path); ULONGLONG size = input.size(); auto digest = hashfile(input);
-    emit("{\"event\":\"plan\",\"dry_run\":"+std::string(a.dry?"true":"false")+",\"device_selector\":"+q(selector)+",\"parent\":"+q(parent)+",\"file\":"+q(path.wstring())+",\"name\":"+q(name)+",\"size\":"+std::to_string(size)+",\"sha256\":"+quote(digest)+",\"format\":"+q(guidtext(selectedFormat))+",\"content_type\":"+q(guidtext(WPD_CONTENT_TYPE_GENERIC_FILE))+",\"verify\":"+(a.verify?"true":"false")+"}");
+    emit("{\"event\":\"plan\",\"dry_run\":"+std::string(a.dry?"true":"false")+",\"device_selector\":"+q(selector)+",\"parent\":"+q(parent)+",\"file\":"+q(path.wstring())+",\"name\":"+q(name)+",\"size\":"+std::to_string(size)+",\"sha256\":"+quote(digest)+",\"format\":"+q(guidtext(selectedFormat))+",\"content_type\":"+q(guidtext(WPD_CONTENT_TYPE_GENERIC_FILE))+",\"verify\":"+(a.verify?"true":"false")+"}", std::string(a.dry?"送信予定（ドライラン・端末に接続しません）":"送信予定")+"\n  ファイル: "+display(path.wstring())+"\n  送信名: "+display(name)+"\n  機器: "+display(selector)+" / 親ID: "+display(parent)+"\n  サイズ: "+std::to_string(size)+" バイト\n  形式: "+utf8(guidtext(selectedFormat))+"\n  SHA-256: "+digest);
     if (a.dry) return; // no COM initialization or device access
     Apartment apartment; auto id = selectDevice(selector); Device device(id,true);
     auto target = device.object(parent);
@@ -281,46 +300,51 @@ void send(const Args& a) {
             transferred.add(buffer.data(),got);
             writeAll(stream.Get(),buffer.data(),got);
             total += got;
-            if (total-lastProgress >= 1024*1024 || total == size) { emit("{\"event\":\"progress\",\"bytes\":"+std::to_string(total)+",\"total\":"+std::to_string(size)+"}"); lastProgress = total; }
+            if (total-lastProgress >= 1024*1024 || total == size) { emit("{\"event\":\"progress\",\"bytes\":"+std::to_string(total)+",\"total\":"+std::to_string(size)+"}", "送信中: "+std::to_string(total)+" / "+std::to_string(size)+" バイト"); lastProgress = total; }
         }
         if (total != size || transferred.finish() != digest) throw Failure("Local content changed; transfer not committed");
         cancellation(); commitAttempted = true;
         check(stream->Commit(STGC_DEFAULT), "Commit MTP transfer (device state may be uncertain)"); committed = true;
         Memory objectID; HRESULT hr = data->GetObjectID(&objectID.value);
         if (FAILED(hr) || !objectID.value || !*objectID.value) {
-            emit("{\"event\":\"committed\",\"device\":"+q(id)+",\"object_id\":null,\"size\":"+std::to_string(total)+",\"sha256\":"+quote(digest)+"}");
+            emit("{\"event\":\"committed\",\"device\":"+q(id)+",\"object_id\":null,\"size\":"+std::to_string(total)+",\"sha256\":"+quote(digest)+"}", "送信完了: "+std::to_string(total)+" バイト\n  SHA-256: "+digest + "\n  オブジェクトIDを取得できませんでした。");
             throw Failure("Commit succeeded but no object ID; file may already be present", FAILED(hr)?hr:E_FAIL);
         }
         std::wstring created = objectID.value;
-        emit("{\"event\":\"committed\",\"device\":"+q(id)+",\"object_id\":"+q(created)+",\"size\":"+std::to_string(total)+",\"sha256\":"+quote(digest)+"}");
+        emit("{\"event\":\"committed\",\"device\":"+q(id)+",\"object_id\":"+q(created)+",\"size\":"+std::to_string(total)+",\"sha256\":"+quote(digest)+"}", "送信完了: "+std::to_string(total)+" バイト\n  SHA-256: "+digest + "\n  オブジェクトID: "+display(created));
         if (a.verify) {
             auto actual = readback(device,created);
             bool match = actual.first == size && actual.second == digest;
-            emit("{\"event\":\"verified\",\"object_id\":"+q(created)+",\"match\":"+(match?"true":"false")+",\"size\":"+std::to_string(actual.first)+",\"sha256\":"+quote(actual.second)+"}");
+            emit("{\"event\":\"verified\",\"object_id\":"+q(created)+",\"match\":"+(match?"true":"false")+",\"size\":"+std::to_string(actual.first)+",\"sha256\":"+quote(actual.second)+"}", std::string("読み戻し照合: ")+(match?"一致":"不一致")+"\n  SHA-256: "+actual.second);
             if (!match) throw Failure("Read-back differs; committed file remains on device", HRESULT_FROM_WIN32(ERROR_CRC));
         }
     } catch (...) {
-        if (commitAttempted && !committed) emit("{\"event\":\"commit_uncertain\",\"note\":\"Commit failed; file may already be present. Inspect before retrying\"}");
-        if (!committed) { HRESULT revert = stream->Revert(); emit("{\"event\":\"revert\",\"hresult\":"+quote(hexhr(revert))+"}"); }
-        else emit("{\"event\":\"post_commit_error\",\"note\":\"File was committed; inspect before retrying\"}");
+        if (commitAttempted && !committed) emit("{\"event\":\"commit_uncertain\",\"note\":\"Commit failed; file may already be present. Inspect before retrying\"}", "確定処理に失敗しました。端末の状態は不明です。再試行前に一覧を確認してください。");
+        if (!committed) { HRESULT revert = stream->Revert(); emit("{\"event\":\"revert\",\"hresult\":"+quote(hexhr(revert))+"}", "取消を試みました: "+hexhr(revert)); }
+        else emit("{\"event\":\"post_commit_error\",\"note\":\"File was committed; inspect before retrying\"}", "確定後の処理に失敗しました。転送済みファイルは端末に残っています。");
         throw;
     }
 }
 void help() {
-    std::cout << "Gigabeat MTP Sender 1.0 (Windows WPD, UTF-8 JSON Lines)\n"
+    std::cout << "Gigabeat MTP Sender 1.1（Windows用）\n\n"
         "  mtp-send devices [--log FILE]\n"
         "  mtp-send ls --device INDEX|PNP_ID [--parent OBJECT_ID] [--log FILE]\n"
         "  mtp-send inspect --device INDEX|PNP_ID --object OBJECT_ID [--log FILE]\n"
         "  mtp-send send --device INDEX|PNP_ID --parent OBJECT_ID --file FILE\n"
         "      [--name NAME] [--format generic|firmware|0xNNNN|{GUID}]\n"
         "      [--dry-run] [--verify] [--log FILE]\n"
-        "Default format: unspecified (0x3000). Firmware: 0xB802.\n"
-        "ls defaults to DEVICE. Use returned object IDs, not filesystem paths.\n"
-        "dry-run checks local file and emits plan without contacting a device.\n"
-        "No reset, format, automatic delete, or same-name replacement.\n";
+        "  mtp-send download --device INDEX|PNP_ID --object OBJECT_ID --output FILE\n\n"
+        "devices: 接続機器 / ls: ファイル一覧 / inspect: 詳細\n"
+        "send: PC→端末 / download: 端末→PC（既存ファイルは上書きしません）\n"
+        "通常は日本語表示。--json を付けると機械向けJSON Linesを出力します。\n"
+        "--log FILE は表示形式に関わらずJSON Linesを追記します。\n"
+        "既定形式: generic (0x3000)、Firmware: 0xB802。\n"
+        "lsの起点はDEVICE。送信先や取得元には一覧のIDを指定します。\n"
+        "--dry-run はローカル検査のみで、端末に接続しません。\n";
 }
 int wmain(int argc, wchar_t** argv) {
     SetConsoleOutputCP(CP_UTF8); SetConsoleCtrlHandler(consoleHandler,TRUE);
+    for (int i=2;i<argc;++i) if (std::wstring(argv[i]) == L"--json") jsonOutput = true;
     try {
         Args a = parse(argc,argv);
         auto log = a.get(L"--log");
@@ -329,27 +353,44 @@ int wmain(int argc, wchar_t** argv) {
             if (fs::exists(input) && fs::exists(fs::path(log)) && fs::equivalent(input,fs::path(log)))
                 throw Failure("Log file must not be the input file", E_INVALIDARG);
         }
+        if (a.command == L"download") {
+            a.required(L"--device"); a.required(L"--object"); auto output = a.required(L"--output");
+            auto outputPath = fs::absolute(fs::path(output)).lexically_normal().wstring();
+            auto logPath = log.empty()?L"":fs::absolute(fs::path(log)).lexically_normal().wstring();
+            if (!log.empty() && (CompareStringOrdinal(logPath.c_str(),-1,outputPath.c_str(),-1,TRUE) == CSTR_EQUAL ||
+                (fs::exists(output) && fs::exists(log) && fs::equivalent(output,log))))
+                throw Failure("Log file must not be the download output", E_INVALIDARG);
+            downloadDestination(output); // fail locally before opening a log or contacting a device
+        }
         if (!log.empty()) { logfile.open(fs::path(log),std::ios::app|std::ios::binary); if (!logfile) throw Failure("Cannot open log file"); }
         if (a.command == L"help") { help(); return 0; }
         if (a.command == L"send") { send(a); return 0; }
+        if (a.command == L"download") { download(a); return 0; }
         if (a.command != L"devices") a.required(L"--device");
         if (a.command == L"inspect") a.required(L"--object");
         Apartment apartment;
         if (a.command == L"devices") {
             auto all = devices(); std::string json = "{\"event\":\"devices\",\"devices\":[";
             for (size_t i = 0; i < all.size(); ++i) { if (i) json += ','; json += "{\"index\":"+std::to_string(i)+",\"id\":"+q(all[i].id)+",\"name\":"+q(all[i].name)+"}"; }
-            emit(json+"]}"); return 0;
+            std::string human = "接続機器: "+std::to_string(all.size())+" 台";
+            for (size_t i=0;i<all.size();++i) human += "\n\n["+std::to_string(i)+"] "+display(all[i].name)+"\n  ID: "+display(all[i].id);
+            emit(json+"]}",human); return 0;
         }
         auto id = selectDevice(a.required(L"--device")); Device device(id,false);
-        if (a.command == L"inspect") emit("{\"event\":\"object\",\"object\":"+objectjson(device.object(a.required(L"--object")))+"}");
+        if (a.command == L"inspect") {
+            auto object = device.object(a.required(L"--object"));
+            emit("{\"event\":\"object\",\"object\":"+objectjson(object)+"}",objecthuman(object,true));
+        }
         else {
             auto parent = a.get(L"--parent",L"DEVICE"); device.object(parent); auto children = device.children(parent);
             std::string json = "{\"event\":\"objects\",\"device\":"+q(id)+",\"parent\":"+q(parent)+",\"objects\":[";
-            for (size_t i=0;i<children.size();++i) { if (i) json+=','; json+=objectjson(children[i]); } emit(json+"]}");
+            std::string human = "ファイル一覧（親ID: "+display(parent)+"）: "+std::to_string(children.size())+" 件";
+            for (size_t i=0;i<children.size();++i) { if (i) json+=','; json+=objectjson(children[i]); human += "\n\n"+objecthuman(children[i]); }
+            emit(json+"]}",human);
         }
         return 0;
     } catch (const Failure& e) {
-        emit("{\"event\":\"error\",\"message\":"+quote(e.what())+",\"hresult\":"+quote(hexhr(e.code))+"}");
+        emit("{\"event\":\"error\",\"message\":"+quote(e.what())+",\"hresult\":"+quote(hexhr(e.code))+"}", "エラー: "+std::string(e.what())+"\n  HRESULT: "+hexhr(e.code));
         return e.code == E_INVALIDARG ? 2 : 1;
-    } catch (const std::exception& e) { emit("{\"event\":\"error\",\"message\":"+quote(e.what())+"}"); return 1; }
+    } catch (const std::exception& e) { emit("{\"event\":\"error\",\"message\":"+quote(e.what())+"}", "エラー: "+std::string(e.what())); return 1; }
 }

@@ -27,12 +27,24 @@ class CliTests(unittest.TestCase):
         self.file.write_bytes(self.payload)
         self.options = ["--device", "nonexistent-test-device", "--parent", "nonexistent-test-parent", "--file", str(self.file)]
 
-    def invoke(self, args):
+    def invoke(self, args, json_output=None):
         # Do not introduce device enumeration or actual sends in this test suite.
         if args and args[0] == "send":
             self.assertIn("--dry-run", args)
+        elif args and args[0] == "download":
+            # Only invoke cases rejected by local validation, before COM/device access.
+            values = dict(zip(args[1::2], args[2::2]))
+            required_missing = any(not values.get(key) for key in ("--device", "--object", "--output"))
+            output = values.get("--output")
+            output_exists = output is not None and (self.root / output).exists()
+            log_collision = output is not None and values.get("--log") is not None and os.path.normcase(values["--log"]) == os.path.normcase(output)
+            self.assertTrue(required_missing or output_exists or log_collision, "Download must fail before device access")
         else:
             self.assertIn(args, ([], ["help"], ["--help"], ["-h"], ["unknown"], ["help", "--dry-run"]))
+        if json_output is None:
+            json_output = args not in ([], ["help"], ["--help"], ["-h"])
+        if json_output:
+            args = [*args, "--json"]
         return subprocess.run([str(EXE), *args], cwd=self.root, capture_output=True, encoding="utf-8", errors="strict", timeout=20)
 
     def send(self, extra=(), options=None):
@@ -168,7 +180,7 @@ class CliTests(unittest.TestCase):
                     self.error(self.send(options=suffix), "Missing option value: " + key)
 
     def test_duplicate_and_unknown_options(self):
-        for extra in (["--dry-run"], ["--verify", "--verify"], ["--file", str(self.file)], ["--device", "0"], ["--parent", "DEVICE"]):
+        for extra in (["--dry-run"], ["--verify", "--verify"], ["--json"], ["--file", str(self.file)], ["--device", "0"], ["--parent", "DEVICE"]):
             with self.subTest(extra=extra):
                 self.error(self.send(extra), "Duplicate option")
         self.error(self.send(["--unknown"]), "Unknown option")
@@ -197,6 +209,51 @@ class CliTests(unittest.TestCase):
     def test_unwritable_log_path(self):
         result = self.send(["--log", str(self.root / "missing-folder" / "log.jsonl")])
         self.error(result, "Cannot open log file", code=1)
+
+    def test_default_human_dry_plan_and_json_log(self):
+        log = self.root / "human-output.jsonl"
+        result = self.invoke(["send", "--dry-run", *self.options, "--log", str(log)], json_output=False)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("送信予定（ドライラン・端末に接続しません）", result.stdout)
+        self.assertIn(self.file.name, result.stdout)
+        self.assertIn(hashlib.sha256(self.payload).hexdigest(), result.stdout)
+        self.assertRegex(result.stdout, r"[ぁ-んァ-ヶ一-龠]")
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(result.stdout)
+        records = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([record["event"] for record in records], ["plan"])
+        self.assertIs(records[0]["dry_run"], True)
+
+    def test_default_human_error(self):
+        result = self.invoke(["send", "--dry-run", *self.options, "--name", "../bad"], json_output=False)
+        self.assertEqual(result.returncode, 2)
+        self.assertRegex(result.stdout + result.stderr, r"[ぁ-んァ-ヶ一-龠]")
+        with self.assertRaises(json.JSONDecodeError):
+            json.loads(result.stdout)
+
+    def test_download_missing_required_options(self):
+        options = ["--device", "nonexistent-test-device", "--object", "nonexistent-object", "--output", str(self.root / "download.bin")]
+        for key in ("--device", "--object", "--output"):
+            remaining = list(options)
+            index = remaining.index(key)
+            del remaining[index:index + 2]
+            with self.subTest(key=key):
+                self.error(self.invoke(["download", *remaining]), "Required option: " + key)
+        self.assertFalse((self.root / "download.bin").exists())
+
+    def test_download_preserves_existing_destination(self):
+        result = self.invoke(["download", "--device", "nonexistent-test-device", "--object", "nonexistent-object", "--output", str(self.file)])
+        self.error(result, "Download output already exists; choose a new filename", code=1)
+        self.assertEqual(self.file.read_bytes(), self.payload)
+
+    def test_download_rejects_log_output_collision(self):
+        output = self.root / "download-collision.bin"
+        for log in (output, output.with_name(output.name.upper())):
+            with self.subTest(log=log):
+                result = self.invoke(["download", "--device", "nonexistent-test-device", "--object", "nonexistent-object", "--output", str(output), "--log", str(log)])
+                self.error(result, "Log file must not be the download output")
+                self.assertFalse(output.exists())
+                self.assertFalse(log.exists())
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@
 /tools/mtp-sender/build/
 /tools/mtp-sender/dist/
 /mtp-sender-windows-x64.zip
+/downloads/
 *.jsonl
 __pycache__/
 *.pyc
