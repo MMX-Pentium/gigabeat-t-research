@@ -9,6 +9,7 @@
 /tools/ce-probe/generated/
 /tools/toolchain/
 /tools/ce-filer/generated/
+/tools/ce-regedit/generated/
 /ce-filer-arm.zip
 *.jsonl
 __pycache__/
