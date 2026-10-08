@@ -23,7 +23,9 @@ EXEは第三者の配布物なのでGit管理から除外している（`.gitign
 | `Hosts` | REG_SZ | 接続を許可するホストのフィルタ |
 | `QueryConnect` | REG_DWORD | 接続時に端末側で確認するか |
 
-`SecurityTypes` を REG_SZ 以外で書くと別の経路で読まれ、`None` にならない。詳細と逆アセンブル根拠は[解析レポート](../../analysis/vnc/report.md)。
+表の型は `winvnc.exe` の値読み出し（型1=文字列、型3=バイナリ、型4=`"%u"` の10進文字列）と、設定登録時の既定値（`PortNumber` は `0x170c` = 5900）から決めている。`SecurityTypes` を REG_SZ 以外で書くと別の経路で読まれ、`None` にならない。詳細と逆アセンブル根拠は[解析レポート](../../analysis/vnc/report.md)。
+
+`noauth.reg` は同梱のレジストリエディタのインポート処理で取り込めることをエミュレーションで確認済み（キー1件・値1件・エラー0、`SecurityTypes` が REG_SZ の `None` になる）。
 
 ## 適用
 
