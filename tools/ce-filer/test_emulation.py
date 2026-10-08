@@ -1,6 +1,6 @@
 """Execute the built ARM PE with CE API stubs; no physical device is accessed."""
 from pathlib import Path
-import json, struct
+import hashlib, json, struct
 import pefile
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC
@@ -10,6 +10,9 @@ HERE = Path(__file__).resolve().parent
 REGS = [UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3]
 STOP, STUB, STACK = 0x700000, 0x710000, 0x800000
 HOME = '\\Hard Disk2\\firmware'
+BOOT = HOME+'\\CEScript'
+TEMP = HOME+'\\KeyFiler.CEScript.tmp'
+SCRIPT = b'AC_OFFLINE_FRUP_START\r\napp:\\Hard Disk2\\firmware\\KeyFiler.exe\r\n'
 
 class Machine:
     def __init__(self, base):
@@ -32,6 +35,7 @@ class Machine:
             self.api[addr] = ordinal_names[imp.ordinal]
             self.uc.mem_write(imp.address, struct.pack('<I', addr))
         self.error, self.calls, self.search = 0, [], []
+        self.contents, self.handles, self.faults = {}, {}, {}
         self.nodes = {HOME:16, HOME+'\\folder':16, HOME+'\\Alpha.exe':0,
                       HOME+'\\note.txt':0, HOME+'\\rom.exe':0x40,
                       '\\Hard Disk2':16, '\\':16}
@@ -78,6 +82,32 @@ class Machine:
         elif name == 'GetFileAttributesW':
             p = self.string(self.arg(0)); ret=self.nodes.get(p,0xffffffff)
             if ret==0xffffffff: self.error=2
+            if p==BOOT and self.faults.get('attributes'):
+                ret=0xffffffff; self.error=5
+        elif name == 'CreateFileW':
+            p=self.string(self.arg(0))
+            self.calls.append((name,p,self.arg(1),self.arg(2),self.arg(4),self.arg(5)))
+            if self.faults.get('create_zero'):
+                self.error=5;ret=0
+            elif self.faults.get('create'):
+                self.error=5;ret=self.faults['create']
+            else:
+                ret=55;self.handles[ret]=p;self.nodes[p]=0;self.contents[p]=b''
+        elif name == 'WriteFile':
+            handle,buffer,requested,written=self.arg(0),self.arg(1),self.arg(2),self.arg(3)
+            self.calls.append((name,requested))
+            fault=self.faults.get('write')
+            amount=min(requested,self.faults.get('partial',requested))
+            if fault=='fail':
+                self.error=self.faults.get('write_error',29);ret=0;amount=0
+            elif fault=='zero': amount=0
+            elif fault=='oversized': amount=requested+1
+            if ret and 0<amount<=requested:
+                self.contents[self.handles[handle]]+=bytes(self.uc.mem_read(buffer,amount))
+            self.uc.mem_write(written,struct.pack('<I',amount))
+        elif name == 'FlushFileBuffers':
+            self.calls.append((name,self.arg(0)))
+            if self.faults.get('flush'): self.error=29;ret=0
         elif name == 'CopyFileW':
             source,target,refuse = self.string(self.arg(0)),self.string(self.arg(1)),self.arg(2)
             self.calls.append((name,source,target,refuse))
@@ -86,14 +116,21 @@ class Machine:
         elif name == 'MoveFileW':
             source,target = self.string(self.arg(0)),self.string(self.arg(1))
             self.calls.append((name,source,target))
-            if target in self.nodes: self.error=183;ret=0
-            else: self.nodes[target]=self.nodes.pop(source)
+            if self.faults.get('move_race'):
+                self.nodes[target]=0;self.contents[target]=b'other application script'
+            if self.faults.get('move'): self.error=5;ret=0
+            elif target in self.nodes: self.error=183;ret=0
+            else:
+                self.nodes[target]=self.nodes.pop(source)
+                if source in self.contents:self.contents[target]=self.contents.pop(source)
         elif name in ('DeleteFileW','RemoveDirectoryW'):
-            p = self.string(self.arg(0));self.calls.append((name,p));self.nodes.pop(p)
+            p = self.string(self.arg(0));self.calls.append((name,p));self.nodes.pop(p,None);self.contents.pop(p,None)
         elif name == 'CreateProcessW':
             p = self.string(self.arg(0));self.calls.append((name,p,self.arg(1)))
             self.uc.mem_write(self.arg(9),struct.pack('<4I',100,101,1,2))
-        elif name == 'CloseHandle': self.calls.append((name,self.arg(0)))
+        elif name == 'CloseHandle':
+            handle=self.arg(0);self.calls.append((name,handle));self.handles.pop(handle,None)
+            if handle==55 and self.faults.get('close'): self.error=29;ret=0
         elif name == 'GetSystemMetrics': ret=240 if self.arg(0)==0 else 320
         elif name == 'CreateWindowExW':
             self.calls.append((name,self.arg(6),self.arg(7)));ret=9
@@ -190,11 +227,62 @@ def tests(base):
     def startup(m):
         m.call('entry');assert ('CreateWindowExW',240,320) in m.calls
         assert ('ExitThread',0) in m.calls
+        assert m.contents[BOOT]==SCRIPT and TEMP not in m.nodes
+        assert m.integer('bootState')==1
+        assert ('CreateFileW',TEMP,0x40000000,0,2,0x80) in m.calls
     check('Startup uses device screen dimensions and clean message-loop exit',startup)
+    def boot_partial(m):
+        m.faults['partial']=7;m.call('entry')
+        assert m.contents[BOOT]==SCRIPT and TEMP not in m.nodes
+        assert len([c for c in m.calls if c[0]=='WriteFile'])>1
+        assert m.integer('bootState')==1 and not m.handles
+    check('Boot script retries partial writes and publishes exact ASCII bytes',boot_partial)
+    def failed_boot(m, fault, value, expected):
+        m.faults[fault]=value;m.call('entry')
+        assert BOOT not in m.nodes and TEMP not in m.nodes
+        assert m.integer('bootState')==0 and expected in m.getstr('status')
+        assert not m.handles
+    for label,value in [('failure','fail'),('zero','zero'),('oversized','oversized')]:
+        check('Boot script '+label+' write is cleaned up',lambda m,v=value:failed_boot(m,'write',v,'Next boot write'))
+    def failed_write_no_error(m):
+        m.faults['write_error']=0
+        failed_boot(m,'write','fail','error 29')
+    check('Boot script write failure with zero error uses write-fault fallback',failed_write_no_error)
+    check('Boot script flush failure is cleaned up',lambda m:failed_boot(m,'flush',True,'Next boot write'))
+    check('Boot script close failure is cleaned up',lambda m:failed_boot(m,'close',True,'Next boot write'))
+    check('Boot script publish failure is cleaned up',lambda m:failed_boot(m,'move',True,'Next boot publish'))
+    check('Boot script invalid create handle is refused',lambda m:failed_boot(m,'create',0xffffffff,'Next boot create'))
+    # Zero is also considered an invalid handle by restoreBootScript.
+    def create_zero(m):
+        m.faults['create']=0
+        # Distinguish an explicitly injected zero from no fault.
+        m.faults['create_zero']=True
+        m.call('entry')
+        assert BOOT not in m.nodes and TEMP not in m.nodes
+        assert 'Next boot create' in m.getstr('status')
+    check('Boot script zero create handle is refused',create_zero)
+    check('Boot script attribute-check access error prevents creation',lambda m:failed_boot(m,'attributes',True,'Next boot check'))
+    def preserve(m):
+        m.nodes[BOOT]=0;m.contents[BOOT]=b'keep this script';m.call('entry')
+        assert m.contents[BOOT]==b'keep this script' and m.integer('bootState')==2
+        assert not any(c[0]=='CreateFileW' for c in m.calls)
+    check('Existing boot script is preserved without opening a file',preserve)
+    def race(m):
+        m.faults['move_race']=True;m.call('entry')
+        assert m.contents[BOOT]==b'other application script' and TEMP not in m.nodes
+        assert m.integer('bootState')==0 and 'Next boot publish' in m.getstr('status')
+    check('Concurrent boot script publication cannot overwrite existing script',race)
+    def repeated(m):
+        m.call('entry');assert m.contents[BOOT]==SCRIPT
+        del m.nodes[BOOT];del m.contents[BOOT] # simulate tsbFRUP consumption
+        m.call('entry');assert m.contents[BOOT]==SCRIPT and TEMP not in m.nodes
+        assert len([c for c in m.calls if c[0]=='CreateFileW'])==2
+    check('Boot script is regenerated after two simulated updater consumptions',repeated)
     return results
 
 if __name__=='__main__':
-    report={'scope':'Actual ARM PE execution with simulated CE APIs; not real-device validation','runs':[]}
+    report={'scope':'Actual ARM PE execution with simulated CE APIs; not real-device validation',
+            'sha256':hashlib.sha256((HERE/'generated/KeyFiler.exe').read_bytes()).hexdigest(),'runs':[]}
     for base in (0x10000,0x210000):
         cases=tests(base);report['runs'].append({'image_base':hex(base),'passed':len(cases),'cases':cases})
     (HERE/'generated/emulation-report.json').write_text(json.dumps(report,indent=2)+'\n')

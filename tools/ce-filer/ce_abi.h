@@ -92,6 +92,9 @@ extern BOOL CopyFileW(const WCHAR *,const WCHAR *,BOOL);
 extern BOOL MoveFileW(const WCHAR *,const WCHAR *);
 extern BOOL DeleteFileW(const WCHAR *);
 extern BOOL RemoveDirectoryW(const WCHAR *);
+extern HANDLE CreateFileW(const WCHAR *,DWORD,DWORD,void *,DWORD,DWORD,HANDLE);
+extern BOOL WriteFile(HANDLE,const void *,DWORD,DWORD *,void *);
+extern BOOL FlushFileBuffers(HANDLE);
 extern void ExitThread(DWORD);
 /* CE API definitions: https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms892378(v=msdn.10)
    MSG: https://learn.microsoft.com/sv-se/previous-versions/windows/embedded/ms931459(v=msdn.10) */

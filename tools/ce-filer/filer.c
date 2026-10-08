@@ -12,6 +12,7 @@ static WCHAR path[PATH_CAP]=L"\\Hard Disk2\\firmware";
 static WCHAR status[128]=L"OK: open/run | Back: up";
 static WCHAR keyStatus[64]=L"Key: --";
 static HWND window;
+static int bootState;
 static HBRUSH background,highlight;
 static const WCHAR *menuNames[]={L"Refresh",L"Parent directory",L"Properties",L"Run selected EXE",L"Copy file",L"Paste file (no overwrite)",L"Rename",L"Delete (confirm)",L"Exit filer"};
 #define MENU_COUNT 9
@@ -34,6 +35,27 @@ static void fileSize(WCHAR *d,DWORD hi,DWORD lo) { WCHAR tmp[21];unsigned n=0,i=
 }
 static void hex(WCHAR *d,DWORD v) { static const WCHAR digits[]=L"0123456789ABCDEF"; int i;d[0]='0';d[1]='x';for(i=0;i<8;++i)d[i+2]=digits[(v>>(28-i*4))&15];d[10]=0; }
 static void setError(const WCHAR *operation,DWORD error) { WCHAR n[12];copy(status,operation,128);append(status,L": error ",128);number(n,error);append(status,n,128); }
+/* tsbFRUP deletes the loaded CEScript before launching us. Publish the next one
+   only after a complete write; leave any other already-installed script intact. */
+static void restoreBootScript(void) {
+    static const WCHAR target[]=L"\\Hard Disk2\\firmware\\CEScript";
+    static const WCHAR temporary[]=L"\\Hard Disk2\\firmware\\KeyFiler.CEScript.tmp";
+    static const char script[]="AC_OFFLINE_FRUP_START\r\napp:\\Hard Disk2\\firmware\\KeyFiler.exe\r\n";
+    HANDLE file;DWORD done=0,written,error=0,total=sizeof(script)-1;
+    bootState=0;
+    if(GetFileAttributesW(target)!=0xffffffffUL){bootState=2;copy(status,L"Existing CEScript kept; not replaced",128);return;}
+    error=GetLastError();if(error!=2&&error!=3){setError(L"Next boot check",error);return;}
+    error=0;
+    file=CreateFileW(temporary,0x40000000UL,0,NULL,2,0x80,NULL);
+    if(file==INVALID_HANDLE_VALUE||!file){setError(L"Next boot create",GetLastError());return;}
+    while(done<total){written=0;if(!WriteFile(file,script+done,total-done,&written,NULL)){error=GetLastError();if(!error)error=29;break;}
+        if(!written||written>total-done){error=29;break;}done+=written;}
+    if(!error&&!FlushFileBuffers(file)){error=GetLastError();if(!error)error=29;}
+    if(!CloseHandle(file)&&!error){error=GetLastError();if(!error)error=29;}
+    if(error){DeleteFileW(temporary);setError(L"Next boot write",error);return;}
+    if(!MoveFileW(temporary,target)){error=GetLastError();DeleteFileW(temporary);setError(L"Next boot publish",error);return;}
+    bootState=1;copy(status,L"Next boot: CEScript restored",128);
+}
 static BOOL join(WCHAR *d,const WCHAR *name) { unsigned p=len(path),n=len(name);unsigned slash=(p>1);if(p+slash+n>=PATH_CAP){copy(status,L"Path too long (limit: 259 chars)",128);return 0;}copy(d,path,PATH_CAP);if(slash)append(d,L"\\",PATH_CAP);append(d,name,PATH_CAP);return 1; }
 static void keepVisible(void) { if(selected<first)first=selected;if(selected>=first+rows)first=selected-rows+1;if(first<0)first=0; }
 static void refresh(void) {
@@ -115,7 +137,7 @@ static void paint(HWND hwnd) {
     PAINTSTRUCT ps;RECT r;HDC dc=BeginPaint(hwnd,&ps);HANDLE oldFont;int width,height,i,y;WCHAR line[300],n[12];
     GetClientRect(hwnd,&r);width=r.right;height=r.bottom;FillRect(dc,&r,background);SetBkMode(dc,TRANSPARENT);oldFont=SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
     rows=(height-112)/20;if(rows<1)rows=1;keepVisible();
-    text(dc,2,L"Gigabeat Key Filer",width,RGB(220,240,255));text(dc,22,path,width,RGB(180,220,255));
+    text(dc,2,bootState==1?L"Key Filer | next boot: ready":bootState==2?L"Key Filer | CEScript exists":L"Key Filer | boot script ERROR",width,RGB(220,240,255));text(dc,22,path,width,RGB(180,220,255));
     if(editing){int cell=width/KEY_COLS;int keyRows=(height-160)/20;int firstKeyRow;RECT k;WCHAR label[3];
         if(keyRows<1)keyRows=1;firstKeyRow=editKey/KEY_COLS>=keyRows?editKey/KEY_COLS-keyRows+1:0;
         text(dc,44,L"Rename (Play: save / Win: cancel)",width,RGB(255,220,120));text(dc,64,editName,width,RGB(255,255,255));
@@ -170,7 +192,7 @@ void entry(void) {
     wc.lpfnWndProc=procedure;wc.hInstance=GetModuleHandleW(NULL);wc.lpszClassName=cls;
     if(!RegisterClassW(&wc))ExitThread(GetLastError());
     window=CreateWindowExW(0,cls,L"Gigabeat Key Filer",0x80000000UL|0x10000000UL,0,0,GetSystemMetrics(0),GetSystemMetrics(1),NULL,NULL,wc.hInstance,NULL);
-    if(!window)ExitThread(GetLastError());refresh();ShowWindow(window,5);SetForegroundWindow(window);SetFocus(window);UpdateWindow(window);
+    if(!window)ExitThread(GetLastError());refresh();restoreBootScript();ShowWindow(window,5);SetForegroundWindow(window);SetFocus(window);UpdateWindow(window);
     while((result=GetMessageW(&msg,NULL,0,0))>0){TranslateMessage(&msg);DispatchMessageW(&msg);}
     if(background)DeleteObject(background);if(highlight)DeleteObject(highlight);ExitThread(result<0?GetLastError():0);
 }
