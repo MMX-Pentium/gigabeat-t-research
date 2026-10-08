@@ -117,7 +117,7 @@ Args parse(int argc, wchar_t** argv) {
         {L"ls", {L"--device", L"--parent", L"--log"}},
         {L"inspect", {L"--device", L"--object", L"--log"}},
         {L"download", {L"--device", L"--object", L"--output", L"--log"}},
-        {L"send-cescript", {L"--device", L"--parent", L"--exe", L"--script", L"--dry-run", L"--verify", L"--log"}},
+        {L"send-cescript", {L"--device", L"--parent", L"--exe", L"--script", L"--name", L"--dry-run", L"--verify", L"--log"}},
         {L"send", {L"--device", L"--parent", L"--file", L"--name", L"--format", L"--log", L"--dry-run", L"--verify"}}
     };
     auto cmd = allowed.find(a.command); if (cmd == allowed.end()) throw Failure("Unknown command", E_INVALIDARG);
@@ -335,10 +335,11 @@ void send(const Args& a, Device* session = nullptr, const std::wstring& sessionI
 void sendCEScript(const Args& a) {
     auto selector = a.required(L"--device"); a.required(L"--parent");
     auto executable = a.required(L"--exe"); auto script = a.required(L"--script");
+    auto executableName = a.get(L"--name",L"CodexProbe.exe"); filename(executableName);
     // Check both sources before staging either of them.
     { File file(executable); if (!file.size()) throw Failure("Empty CE executable", E_INVALIDARG); }
     { File file(script); if (!file.size()) throw Failure("Empty CEScript", E_INVALIDARG); }
-    Args exeArgs = a; exeArgs.values[L"--file"] = executable; exeArgs.values[L"--name"] = L"CodexProbe.exe"; exeArgs.values[L"--format"] = L"firmware";
+    Args exeArgs = a; exeArgs.values[L"--file"] = executable; exeArgs.values[L"--name"] = executableName; exeArgs.values[L"--format"] = L"firmware";
     Args scriptArgs = a; scriptArgs.values[L"--file"] = script; scriptArgs.values[L"--name"] = L"CEScript"; scriptArgs.values[L"--format"] = L"firmware";
     if (a.dry) {
         send(exeArgs); send(scriptArgs);
@@ -385,7 +386,7 @@ void help() {
         "      [--dry-run] [--verify] [--log FILE]\n"
         "  mtp-send download --device INDEX|PNP_ID --object OBJECT_ID --output FILE\n\n"
         "  mtp-send send-cescript --device INDEX|PNP_ID --parent OBJECT_ID\n"
-        "      --exe FILE --script FILE [--dry-run] [--verify] [--log FILE]\n"
+        "      --exe FILE --script FILE [--name EXE_NAME] [--dry-run] [--verify] [--log FILE]\n"
         "      ※T専用: EXE→CEScriptを同じセッションで送り、0x9204を発行します。\n"
         "        配送経路によって自動再起動の有無が異なります。\n\n"
         "devices: 接続機器 / ls: ファイル一覧 / inspect: 詳細\n"

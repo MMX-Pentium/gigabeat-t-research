@@ -2,7 +2,9 @@
 
 - [ファームウェア解析レポート](analysis/REPORT.md)
 - [Windows用MTP送信ツール](tools/mtp-sender/README.md)
+- [キー専用CEファイラー](tools/ce-filer/README.md)
+- [内蔵診断アプリの調査](analysis/builtin-apps/report.md)
 
 MTPツールは`tools/mtp-sender/dist/mtp-send.exe`へビルドする。原ファームウェア・展開モジュール・生成EXEはGit管理から除外している。解析スクリプトの入力は作業フォルダーの`gbt_update_1_2_us`。
 
-静的解析や機器なしのテスト結果と、実機での確認済み事項を区別して記録する。現在gigabeat Tでのコード実行は未確認。機器認識・一覧・公開ロゴのダウンロードは実機確認済み。
+静的解析や機器なしのテスト結果と、実機での確認済み事項を区別して記録する。gigabeat TでCEScript経由の独自EXE実行とマーカー書き込み、独自ファイラーの表示・キー操作を実機確認済み。機器認識・一覧・公開ロゴのダウンロードも実機確認済み。

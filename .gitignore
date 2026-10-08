@@ -7,6 +7,9 @@
 /mtp-sender-windows-x64.zip
 /downloads/
 /tools/ce-probe/generated/
+/tools/toolchain/
+/tools/ce-filer/generated/
+/ce-filer-arm.zip
 *.jsonl
 __pycache__/
 *.pyc
@@ -18,3 +21,4 @@ __pycache__/
 /analysis/historical/GigabeatSInfo_saved.txt
 /analysis/historical/*.c
 /analysis/historical/README
+/analysis/builtin-apps/*.json

@@ -96,7 +96,7 @@ Tの受信解析には0xB802、親ハンドル、ファイル名による配送�
 
 ## CEScriptと検証EXEの一括送信
 
-`send-cescript`はT専用（VID0930/PID001D）。入力を両方確認し、同じWPD接続でEXE、CEScriptの順にFirmware形式で送信する。端末上の名前は固定で`CodexProbe.exe`、`CEScript`。CEScript内の実行パスもこの名前に合わせる。
+`send-cescript`はT専用（VID0930/PID001D）。入力を両方確認し、同じWPD接続でEXE、CEScriptの順にFirmware形式で送信する。EXEの送信名は既定で`CodexProbe.exe`、`--name`で変更可能。スクリプトの送信名は`CEScript`。CEScript内の実行パスもEXEの送信名に合わせる。
 
 ```powershell
 .\dist\mtp-send.exe send-cescript --device 0 --parent s10001 `
