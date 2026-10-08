@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <portabledeviceapi.h>
 #include <portabledevice.h>
+#include <WpdMtpExtensions.h>
 #include <wrl/client.h>
 #include <bcrypt.h>
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <vector>
@@ -115,6 +117,7 @@ Args parse(int argc, wchar_t** argv) {
         {L"ls", {L"--device", L"--parent", L"--log"}},
         {L"inspect", {L"--device", L"--object", L"--log"}},
         {L"download", {L"--device", L"--object", L"--output", L"--log"}},
+        {L"send-cescript", {L"--device", L"--parent", L"--exe", L"--script", L"--dry-run", L"--verify", L"--log"}},
         {L"send", {L"--device", L"--parent", L"--file", L"--name", L"--format", L"--log", L"--dry-run", L"--verify"}}
     };
     auto cmd = allowed.find(a.command); if (cmd == allowed.end()) throw Failure("Unknown command", E_INVALIDARG);
@@ -266,7 +269,7 @@ std::pair<ULONGLONG,std::string> readback(Device& device, const std::wstring& id
 }
 #include "download.h"
 
-void send(const Args& a) {
+void send(const Args& a, Device* session = nullptr, const std::wstring& sessionId = L"") {
     fs::path path = fs::absolute(a.required(L"--file"));
     std::wstring name = a.get(L"--name",path.filename().wstring()); filename(name);
     GUID selectedFormat = format(a.get(L"--format",L"generic"));
@@ -274,7 +277,11 @@ void send(const Args& a) {
     File input(path); ULONGLONG size = input.size(); auto digest = hashfile(input);
     emit("{\"event\":\"plan\",\"dry_run\":"+std::string(a.dry?"true":"false")+",\"device_selector\":"+q(selector)+",\"parent\":"+q(parent)+",\"file\":"+q(path.wstring())+",\"name\":"+q(name)+",\"size\":"+std::to_string(size)+",\"sha256\":"+quote(digest)+",\"format\":"+q(guidtext(selectedFormat))+",\"content_type\":"+q(guidtext(WPD_CONTENT_TYPE_GENERIC_FILE))+",\"verify\":"+(a.verify?"true":"false")+"}", std::string(a.dry?"送信予定（ドライラン・端末に接続しません）":"送信予定")+"\n  ファイル: "+display(path.wstring())+"\n  送信名: "+display(name)+"\n  機器: "+display(selector)+" / 親ID: "+display(parent)+"\n  サイズ: "+std::to_string(size)+" バイト\n  形式: "+utf8(guidtext(selectedFormat))+"\n  SHA-256: "+digest);
     if (a.dry) return; // no COM initialization or device access
-    Apartment apartment; auto id = selectDevice(selector); Device device(id,true);
+    std::unique_ptr<Apartment> apartment;
+    std::unique_ptr<Device> ownedDevice;
+    std::wstring id = sessionId;
+    if (!session) { apartment = std::make_unique<Apartment>(); id = selectDevice(selector); ownedDevice = std::make_unique<Device>(id,true); session = ownedDevice.get(); }
+    Device& device = *session;
     auto target = device.object(parent);
     if (target.type != WPD_CONTENT_TYPE_FOLDER && target.type != WPD_CONTENT_TYPE_FUNCTIONAL_OBJECT) throw Failure("Parent must be a folder or storage functional object", E_INVALIDARG);
     for (const auto& child : device.children(parent)) {
@@ -325,6 +332,49 @@ void send(const Args& a) {
         throw;
     }
 }
+void sendCEScript(const Args& a) {
+    auto selector = a.required(L"--device"); a.required(L"--parent");
+    auto executable = a.required(L"--exe"); auto script = a.required(L"--script");
+    // Check both sources before staging either of them.
+    { File file(executable); if (!file.size()) throw Failure("Empty CE executable", E_INVALIDARG); }
+    { File file(script); if (!file.size()) throw Failure("Empty CEScript", E_INVALIDARG); }
+    Args exeArgs = a; exeArgs.values[L"--file"] = executable; exeArgs.values[L"--name"] = L"CodexProbe.exe"; exeArgs.values[L"--format"] = L"firmware";
+    Args scriptArgs = a; scriptArgs.values[L"--file"] = script; scriptArgs.values[L"--name"] = L"CEScript"; scriptArgs.values[L"--format"] = L"firmware";
+    if (a.dry) {
+        send(exeArgs); send(scriptArgs);
+        emit("{\"event\":\"firmware_finalize_plan\",\"opcode\":37380,\"dry_run\":true,\"may_reboot_device\":true}",
+             "最終処理の予定: 両ファイル送信後に専用操作0x9204を発行。配送経路によって再起動します（ドライランのため実行しません）。");
+        return;
+    }
+    Apartment apartment; auto id = selectDevice(selector);
+    std::wstring lower = id; std::transform(lower.begin(),lower.end(),lower.begin(),[](wchar_t c){return (wchar_t)towlower(c);});
+    if (lower.find(L"vid_0930&pid_001d") == std::wstring::npos) throw Failure("send-cescript is restricted to gigabeat T VID0930/PID001D", E_INVALIDARG);
+    Device device(id,true);
+    send(exeArgs,&device,id); send(scriptArgs,&device,id);
+    auto command = create<IPortableDeviceValues>(CLSID_PortableDeviceValues);
+    auto parameters = create<IPortableDevicePropVariantCollection>(CLSID_PortableDevicePropVariantCollection);
+    auto key = WPD_COMMAND_MTP_EXT_EXECUTE_COMMAND_WITHOUT_DATA_PHASE;
+    check(command->SetGuidValue(WPD_PROPERTY_COMMON_COMMAND_CATEGORY,key.fmtid), "Set vendor command category");
+    check(command->SetUnsignedIntegerValue(WPD_PROPERTY_COMMON_COMMAND_ID,key.pid), "Set vendor command ID");
+    check(command->SetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_OPERATION_CODE,0x9204), "Set firmware finalize opcode");
+    check(command->SetIPortableDevicePropVariantCollectionValue(WPD_PROPERTY_MTP_EXT_OPERATION_PARAMS,parameters.Get()), "Set empty vendor parameters");
+    emit("{\"event\":\"firmware_finalize_started\",\"opcode\":37380,\"may_reboot_device\":true}",
+         "2ファイルの転送を確定済み。専用操作0x9204を発行します（配送経路によって端末が再起動する場合があります）。");
+    ComPtr<IPortableDeviceValues> result;
+    HRESULT hr = device.portable->SendCommand(0,command.Get(),&result);
+    if (FAILED(hr)) {
+        emit("{\"event\":\"firmware_finalize_uncertain\",\"hresult\":"+quote(hexhr(hr))+"}",
+             "確定操作の応答を取得できませんでした: "+hexhr(hr)+"\n再起動による切断の可能性があります。配送・実行成功は端末の表示で確認してください。");
+        throw Failure("Firmware finalize response unavailable; do not blindly retry",hr);
+    }
+    if (!result) throw Failure("Missing firmware finalize result");
+    HRESULT commandHR{}; check(result->GetErrorValue(WPD_PROPERTY_COMMON_HRESULT,&commandHR), "Get vendor command HRESULT");
+    check(commandHR,"Firmware finalize driver result (device may have rebooted)");
+    DWORD response{}; check(result->GetUnsignedIntegerValue(WPD_PROPERTY_MTP_EXT_RESPONSE_CODE,&response), "Get MTP finalize response");
+    emit("{\"event\":\"firmware_finalize_response\",\"response_code\":"+std::to_string(response)+"}",
+         "確定操作のMTP応答: "+hexhr((HRESULT)response)+"\nこの応答だけでは配送・実行成功を判定できません。起動時の端末表示で確認してください。");
+    if (response != 0x2001) throw Failure("Firmware finalize MTP error; reboot may have occurred",E_FAIL);
+}
 void help() {
     std::cout << "Gigabeat MTP Sender 1.1（Windows用）\n\n"
         "  mtp-send devices [--log FILE]\n"
@@ -334,6 +384,10 @@ void help() {
         "      [--name NAME] [--format generic|firmware|0xNNNN|{GUID}]\n"
         "      [--dry-run] [--verify] [--log FILE]\n"
         "  mtp-send download --device INDEX|PNP_ID --object OBJECT_ID --output FILE\n\n"
+        "  mtp-send send-cescript --device INDEX|PNP_ID --parent OBJECT_ID\n"
+        "      --exe FILE --script FILE [--dry-run] [--verify] [--log FILE]\n"
+        "      ※T専用: EXE→CEScriptを同じセッションで送り、0x9204を発行します。\n"
+        "        配送経路によって自動再起動の有無が異なります。\n\n"
         "devices: 接続機器 / ls: ファイル一覧 / inspect: 詳細\n"
         "send: PC→端末 / download: 端末→PC（既存ファイルは上書きしません）\n"
         "通常は日本語表示。--json を付けると機械向けJSON Linesを出力します。\n"
@@ -348,9 +402,11 @@ int wmain(int argc, wchar_t** argv) {
     try {
         Args a = parse(argc,argv);
         auto log = a.get(L"--log");
-        if (!log.empty() && a.command == L"send") {
-            fs::path input = a.required(L"--file");
-            if (fs::exists(input) && fs::exists(fs::path(log)) && fs::equivalent(input,fs::path(log)))
+        if (!log.empty() && (a.command == L"send" || a.command == L"send-cescript")) {
+            std::vector<fs::path> inputs;
+            if (a.command == L"send") inputs.emplace_back(a.required(L"--file"));
+            else { inputs.emplace_back(a.required(L"--exe")); inputs.emplace_back(a.required(L"--script")); }
+            for (const auto& input : inputs) if (fs::exists(input) && fs::exists(fs::path(log)) && fs::equivalent(input,fs::path(log)))
                 throw Failure("Log file must not be the input file", E_INVALIDARG);
         }
         if (a.command == L"download") {
@@ -365,6 +421,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!log.empty()) { logfile.open(fs::path(log),std::ios::app|std::ios::binary); if (!logfile) throw Failure("Cannot open log file"); }
         if (a.command == L"help") { help(); return 0; }
         if (a.command == L"send") { send(a); return 0; }
+        if (a.command == L"send-cescript") { sendCEScript(a); return 0; }
         if (a.command == L"download") { download(a); return 0; }
         if (a.command != L"devices") a.required(L"--device");
         if (a.command == L"inspect") a.required(L"--object");

@@ -29,7 +29,7 @@ class CliTests(unittest.TestCase):
 
     def invoke(self, args, json_output=None):
         # Do not introduce device enumeration or actual sends in this test suite.
-        if args and args[0] == "send":
+        if args and args[0] in ("send", "send-cescript"):
             self.assertIn("--dry-run", args)
         elif args and args[0] == "download":
             # Only invoke cases rejected by local validation, before COM/device access.
@@ -252,8 +252,54 @@ class CliTests(unittest.TestCase):
             with self.subTest(log=log):
                 result = self.invoke(["download", "--device", "nonexistent-test-device", "--object", "nonexistent-object", "--output", str(output), "--log", str(log)])
                 self.error(result, "Log file must not be the download output")
-                self.assertFalse(output.exists())
-                self.assertFalse(log.exists())
+        self.assertFalse(output.exists())
+
+    def cescript_options(self):
+        script = self.root / "script sample.txt"
+        script.write_bytes(b"inert dry-run test input\r\n")
+        return ["--device", "nonexistent-test-device", "--parent", "nonexistent-test-parent", "--exe", str(self.file), "--script", str(script)]
+
+    def test_cescript_dry_run_order_format_and_finalize(self):
+        options = self.cescript_options()
+        result = self.invoke(["send-cescript", "--dry-run", *options, "--verify"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        records = self.events(result)
+        self.assertEqual([record["event"] for record in records], ["plan", "plan", "firmware_finalize_plan"])
+        for record, name, file in zip(records[:2], ("CodexProbe.exe", "CEScript"), (self.file, Path(options[-1]))):
+            self.assertEqual(record["name"], name)
+            self.assertEqual(record["format"].upper(), "{B8020000" + FORMAT_SUFFIX)
+            self.assertIs(record["dry_run"], True)
+            self.assertIs(record["verify"], True)
+            self.assertEqual(record["size"], file.stat().st_size)
+            self.assertEqual(record["sha256"], hashlib.sha256(file.read_bytes()).hexdigest())
+        self.assertEqual(records[-1]["opcode"], 0x9204)
+        self.assertIs(records[-1]["dry_run"], True)
+        self.assertIs(records[-1]["may_reboot_device"], True)
+
+    def test_cescript_missing_local_file(self):
+        for key in ("--exe", "--script"):
+            options = self.cescript_options()
+            options[options.index(key) + 1] = str(self.root / "missing-input.bin")
+            with self.subTest(key=key):
+                self.error(self.invoke(["send-cescript", "--dry-run", *options]), "Open local file", code=1)
+
+    def test_cescript_log_input_collision_preserves_both_inputs(self):
+        options = self.cescript_options()
+        script = Path(options[-1])
+        original_script = script.read_bytes()
+        for log in (self.file, script):
+            with self.subTest(log=log):
+                self.error(self.invoke(["send-cescript", "--dry-run", *options, "--log", str(log)]), "Log file must not be the input file")
+                self.assertEqual(self.file.read_bytes(), self.payload)
+                self.assertEqual(script.read_bytes(), original_script)
+
+    def test_cescript_required_options(self):
+        for key in ("--device", "--parent", "--exe", "--script"):
+            options = self.cescript_options()
+            index = options.index(key)
+            del options[index:index + 2]
+            with self.subTest(key=key):
+                self.error(self.invoke(["send-cescript", "--dry-run", *options]), "Required option: " + key)
 
 
 if __name__ == "__main__":

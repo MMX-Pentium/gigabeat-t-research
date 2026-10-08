@@ -84,7 +84,7 @@ MTPで公開されないファイルやCE内部の任意パスを直接読む機
 
 全送信でcontent typeは`WPD_CONTENT_TYPE_GENERIC_FILE`。形式コードは `{XXXX0000-AE6C-4804-98BA-C57B46965FE7}` に変換して`WPD_OBJECT_FORMAT`に渡す。ドライバーがコードを変更せずUSBへ送ったことまでは、実機の通信観測なしでは確認できない。
 
-Tの受信解析には0xB802やファイル名による配送の分岐がある。ただし0xB802を指定すれば必ずCEScriptの配送経路へ入るとは未確定。まず無害な`probe.txt`で形式ごとの受理・配送を確認する。
+Tの受信解析には0xB802、親ハンドル、ファイル名による配送の分岐がある。2026-10-08にストレージ直下へFirmware形式でCEScriptと検証EXEを送信し、両方の転送確定が成功した。USBを抜いた直後に端末が自動再起動し、ユーザーがEXEの成功ダイアログを確認した。内部の最終ファイルの読み戻しは未検証。
 
 ```powershell
 # Firmware形式の計画を確認する。実送信する場合は --dry-run を外す。
@@ -92,7 +92,21 @@ Tの受信解析には0xB802やファイル名による配送の分岐がある�
   --file .\samples\probe.txt --name probe.txt --format firmware --dry-run
 ```
 
-このツールは受信先IDやファイル名を明示して送信する。自動的な機器再起動・フォーマット・既存オブジェクト削除は行わない。ただしFirmware形式やnk.bin等の名前を機器が更新命令として扱う場合、**機器側の処理が起動する可能性がある**。ソフトが再起動APIを呼ばないことと、端末が再起動しないことは同じではない。
+通常の`send`は受信先IDやファイル名を明示して送信し、再起動APIを発行しない。ただしFirmware形式やnk.bin等の名前を機器が更新命令として扱う場合、**機器側の処理が起動する可能性がある**。Firmware配送では機器側が隠れた同名ファイルを置き換える場合もある。
+
+## CEScriptと検証EXEの一括送信
+
+`send-cescript`はT専用（VID0930/PID001D）。入力を両方確認し、同じWPD接続でEXE、CEScriptの順にFirmware形式で送信する。端末上の名前は固定で`CodexProbe.exe`、`CEScript`。CEScript内の実行パスもこの名前に合わせる。
+
+```powershell
+.\dist\mtp-send.exe send-cescript --device 0 --parent s10001 `
+  --exe ..\ce-probe\generated\CodexProbe.exe `
+  --script ..\ce-probe\generated\CEScript --dry-run
+```
+
+最後にT固有のベンダー操作0x9204を発行する。更新キューがある経路では配送と再起動を伴い、キューが空ならOKを返してこのハンドラでは再起動しない。ストレージ直下の特殊経路ではSendObject完了時に即配送し、再起動待ちフラグを立てる処理を確認した。2026-10-08の送信では0x2001が返り、USB接続中は動作がなく、USBを抜くと自動再起動して成功ダイアログが出た。**OK応答だけではEXE実行成功を判定できない**。CEScriptの処理は起動時なので、送信後はUSBを外し、起動後の端末表示を確認する。再送より先に実行結果を確認する。0x9204の必要性とUSB切断から再起動に至る全呼出経路は未確定。
+
+Firmwareの特殊オブジェクトは名前・サイズが公開されず、読み戻しもできない可能性がある。`--verify`は読み戻し可能な場合の追加検査であり、失敗しても転送済みファイルが消えるわけではない。解析根拠と実機結果は[送信記録](../../analysis/updater/cescript-send-notes.md)を参照。
 
 ## 動作とエラー
 
@@ -116,8 +130,8 @@ python .\test_cli.py
 ```
 
 - `transfer-tests.cpp`: 実際の書込ループをIStreamテスト実装で確認。部分書込、0バイト/過大応答、HRESULT失敗、取消、バッファ上限、SHA-256の8ケースに加え、ダウンロードの11ケース（部分読み取り、空、エラー、サイズ違い、上書き拒否、取消と一時ファイル清掃等）。
-- `test_cli.py`: 全sendを`--dry-run`に固定した既存19テストと人間向け表示・ダウンロード事前拒否の追加テスト。サイズ/ハッシュ、UTF-8/日本語/空/バイナリ、形式、境界値、不正引数、ログと入力保護。
+- `test_cli.py`: 全send/send-cescriptを`--dry-run`に固定した28テスト。サイズ/ハッシュ、UTF-8/日本語/空/バイナリ、形式、境界値、不正引数、ログと入力保護、人間向け表示、ダウンロード事前拒否、一括送信の順序と計画を検査。
 - 実機の`gigabeat_T Series`で公開ストレージと一覧を取得。`DevLogo.fil`の3,729バイトをダウンロードし、展開済み公式ファームウェアの同名ファイルとSHA-256が一致した（`7ce585bfb056dc1ca2ccf5f3b2c7bfae629f9f23d7cf01b5f1646c711cbb5772`）。
-- 端末への書き込みは今回行っていない。CreateObject/Write/CommitとFirmware形式配送は今回未検証。
+- Firmware形式で検証EXE（3,072バイト）とCEScript（64バイト）を実送信し、CreateObject/Write/Commitが成功。両方とも特殊ID`oFF00000`を返した。0x9204は0x2001を返した。USB抜線直後の自動再起動後にユーザーが成功ダイアログを確認し、CEScriptからのEXE起動とマーカー書き込みが実機で成功。
 
-WPDのrawコマンド拡張は公式にvendor opcode向けで、標準SendObjectInfo/SendObjectを直接通せる保証を確認できなかった。今回は通常WPD経路のみ搭載。根拠と公式資料は[protocol-notes.md](protocol-notes.md)。
+WPDのrawコマンド拡張は公式にvendor opcode向けで、標準SendObjectInfo/SendObjectを直接通せる保証を確認できなかった。ファイル転送は通常WPD経路、0x9204のみベンダー拡張経路を使用する。根拠と公式資料は[protocol-notes.md](protocol-notes.md)。
