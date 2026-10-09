@@ -14,12 +14,13 @@ items = {
     'profiles-connect.md': ROOT/'analysis/wifi/profiles-connect.md',
     'met802-firmware.md': ROOT/'analysis/wifi/met802-firmware.md',
     'met802-name-resolution.md': ROOT/'analysis/wifi/met802-name-resolution.md',
+    'met802-ip-status.md': ROOT/'analysis/wifi/met802-ip-status.md',
 }
 with ZipFile(output, 'w', ZIP_DEFLATED) as archive:
     for name, path in items.items():
         archive.write(path, name)
     readme=(HERE/'CONNECT.md').read_text(encoding='utf-8')
-    archive.writestr('README.md',readme.replace('../../analysis/wifi/CONNECTION.md','ANALYSIS.md').replace('../../analysis/wifi/met802-firmware.md','met802-firmware.md').replace('../../analysis/wifi/met802-name-resolution.md','met802-name-resolution.md'))
+    archive.writestr('README.md',readme.replace('../../analysis/wifi/CONNECTION.md','ANALYSIS.md').replace('../../analysis/wifi/met802-firmware.md','met802-firmware.md').replace('../../analysis/wifi/met802-name-resolution.md','met802-name-resolution.md').replace('../../analysis/wifi/met802-ip-status.md','met802-ip-status.md'))
     report=(ROOT/'analysis/wifi/CONNECTION.md').read_text(encoding='utf-8')
     archive.writestr('ANALYSIS.md',report.replace('../../tools/ce-wifi/CONNECT.md','README.md'))
     archive.writestr('SHA256.txt', '\n'.join(

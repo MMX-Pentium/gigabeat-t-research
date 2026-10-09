@@ -2,6 +2,8 @@
 
 2026-10-10。ユーザーの実機報告は `Error:127 WLAN_Connect`。以下は提供ダンプのローカル静的解析であり、修正版の実機検証結果ではない。
 
+追補：v3の実機報告では `Call: WLAN_GetIPStatus / Error 22 / Name lookup GLE 87` に進んだ。名前取得失敗直後のOSエラーは87（ERROR_INVALID_PARAMETER）だった。後続のIP照会へ進んでいるため、アプリの検査付き関数取得と保存設定読込みは通過したと判断できる。ただし、この時点ではWLAN_Connect呼出しによるAP接続成功は未確認。IP未取得22を旧版の21と取り違えていた監視処理は[別レポート](met802-ip-status.md)を参照。
+
 ## 確認した事実
 
 MET802のWLANLib.dllには、10引数版WLAN_Connectの名前付きexportが存在する。ordinalは7、解析PE上のVAは `0x02b7275c`。この修飾名は131 ASCII文字である。構造体版の修飾名は50文字、ordinal6。旧US版の7引数関数とは型が異なるため、旧ordinalや旧型を流用してはならない。

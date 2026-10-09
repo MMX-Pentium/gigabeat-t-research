@@ -131,8 +131,12 @@ def tests(base):
  check('IP configuration failure prevents authentication',failedip)
  def unknownip(m):m.power=1;m.connected=True;m.ip='10.0.0.9';m.fail.add('getIP');m.call('monitor',0);assert not m.has('disconnect') and not m.has('connect') and m.integer('lastError')==42
  check('Unknown IP query error does not destroy existing link',unknownip)
- def noip(m):m.power=1;m.connected=True;m.fail.add('getIP');m.error=21;m.call('monitor',0);assert m.has('disconnect') and m.has('connect')
- check('Native no-IP error 21 permits reconnect',noip)
+ def noip(m):m.power=1;m.connected=True;m.fail.add('getIP');m.error=22;m.call('monitor',0);assert m.has('disconnect') and m.has('connect')
+ check('MET802 no-IP error 22 permits reconnect',noip)
+ def preconnect_noip(m):m.power=1;m.connected=False;m.fail.add('getIP');m.error=22;m.call('monitor',0);assert m.has('connect') and m.integer('attempts')==1
+ check('Before first association, MET802 error 22 starts authentication instead of waiting forever',preconnect_noip)
+ def old_noip(m):m.power=1;m.connected=True;m.fail.add('getIP');m.error=21;m.call('monitor',0);assert not m.has('disconnect') and not m.has('connect') and m.integer('lastError')==21
+ check('Old ROM error 21 is not mistaken for MET802 no-IP status',old_noip)
  def otherap(m):m.power=1;m.connected=True;m.ip='10.0.0.9';m.ssid='Other AP';m.call('monitor',0);assert m.has('disconnect') and m.has('connect')
  check('Explicitly selected profile replaces a different connected SSID',otherap)
  def reconnect(m):m.power=1;m.link_sequence=[(True,'10.0.0.9'),(False,'0.0.0.0'),(True,'10.0.0.8')];m.waits=[258,0];m.call('monitor',0);assert len(m.has('connect'))==1 and m.integer('attempts')==1 and m.integer('stage')==7

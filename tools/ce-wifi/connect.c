@@ -2,6 +2,7 @@
    Never writes CEScript or flushes WiFiSettingDB. Native APIs have documented side effects. */
 #include "connect_abi.h"
 #include "generated/connect_target.h"
+#define WLAN_ERROR_NO_IP 22UL /* MET802 GetIPStatus: empty adapter IP string. */
 typedef int (*STATUS_FN)(int *);
 typedef int (*LINK_FN)(int *,WCHAR *);
 typedef int (*VOID_FN)(void);
@@ -74,7 +75,7 @@ static DWORD monitor(void*unused){PROFILE*p=&profiles[selected];int power,connec
         if(!(activeAPI=L"WLAN_GetConnectStatus",getLink(&connected,ssid))){notify(10,apiError());goto wait;}link=connected!=0;
         ok=(activeAPI=L"WLAN_GetIPStatus",getIP(ip,mask,gateway,dns1,dns2));err=ok?0:apiError();ipValid=ok&&validIP(ip);if(ipValid)copy(currentIP,ip,64);else currentIP[0]=0;
         /* A live link with a valid IP is left alone, including stock-app use. */
-        if(!ok&&err!=21){notify(10,err);goto wait;}
+        if(!ok&&err!=WLAN_ERROR_NO_IP){notify(10,err);goto wait;}
         if(connected&&ipValid&&sameSSID(ssid,p->ssid)){notify(7,0);goto wait;}
         ++attempts;ipValid=0;currentIP[0]=0;notify(3,0);
         if(stopRequested())break;
@@ -92,7 +93,7 @@ static DWORD monitor(void*unused){PROFILE*p=&profiles[selected];int power,connec
         notify(6,0);connected=0;ssid[0]=0;ip[0]=0;
         if(!(activeAPI=L"WLAN_GetConnectStatus",getLink(&connected,ssid))){notify(10,apiError());goto retry;}
         link=connected!=0;ok=(activeAPI=L"WLAN_GetIPStatus",getIP(ip,mask,gateway,dns1,dns2));ipValid=ok&&validIP(ip);
-        if(!connected||!ipValid||!sameSSID(ssid,p->ssid)){notify(10,ok?21:apiError());goto retry;}
+        if(!connected||!ipValid||!sameSSID(ssid,p->ssid)){notify(10,ok?WLAN_ERROR_NO_IP:apiError());goto retry;}
         copy(currentIP,ip,64);notify(7,0);
 wait:   r=WaitForSingleObject(stopEvent,2000);if(r==WAIT_OBJECT_0)break;if(r!=WAIT_TIMEOUT){notify(10,GetLastError());break;}continue;
 retry:  r=WaitForSingleObject(stopEvent,15000);if(r==WAIT_OBJECT_0)break;if(r!=WAIT_TIMEOUT){notify(10,GetLastError());break;}
@@ -103,7 +104,7 @@ static void text(HDC dc,int y,const WCHAR*s,int width){RECT r={4,y,width-4,y+20}
 static void line(HDC dc,int y,const WCHAR*label,DWORD v,int width){WCHAR b[80],n[12];copy(b,label,80);number(n,v);append(b,n,80);text(dc,y,b,width);}
 static void paint(HWND hwnd){PAINTSTRUCT ps;RECT r;HDC dc=BeginPaint(hwnd,&ps);HANDLE oldFont;int width;DWORD i;WCHAR b[80],n[12];
     GetClientRect(hwnd,&r);width=r.right;FillRect(dc,&r,background);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(235,240,255));oldFont=SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
-    text(dc,2,L"WiFiConnect - MET802 dump v3",width);
+    text(dc,2,L"WiFiConnect - MET802 dump v4",width);
     if(!workerThread){text(dc,24,profileCount?L"Choose saved AP; OK connects":apiReady?L"Profiles unavailable; OK retries":L"Dependency unavailable; see below",width);for(i=0;i<profileCount;++i){copy(b,i==selected?L"> AP ":L"  AP ",80);number(n,i+1);append(b,n,80);append(b,L": ",80);append(b,profiles[i].ssid,80);text(dc,46+(int)i*22,b,width);}line(dc,166,L"Error: ",lastError,width);}
     else{const WCHAR*s=stopping?L"Stopping; cancelling connection":stage==2?L"Powering WLAN ON":stage==3?L"Releasing old connection / lease":stage==4?L"Applying saved IP settings":stage==5?L"AP authentication / DHCP wait":stage==6?L"Checking link and IP":stage==7?L"Connected; monitoring":stage==10?L"Failed; waiting to retry":L"Reading WLAN state";text(dc,24,s,width);text(dc,46,link?L"Link: connected":L"Link: disconnected",width);copy(b,L"IP: ",80);append(b,ipValid?currentIP:L"none",80);text(dc,68,b,width);line(dc,90,L"Attempts: ",attempts,width);line(dc,112,L"Error: ",lastError,width);text(dc,134,L"Native WLAN + DHCP; saved profile",width);}
     if(failedAPI||activeAPI){copy(b,failedAPI?L"Resolve: ":L"Call: ",80);append(b,failedAPI?failedAPI:activeAPI,80);text(dc,188,b,width);}
