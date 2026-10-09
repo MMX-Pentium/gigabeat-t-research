@@ -115,6 +115,26 @@ def main():
             missing=[name for name in required if name not in actual]
             if missing: raise ValueError(f'{dll} missing target exports: {missing}')
             dynamic_exports[dll]={'sha256':hashlib.sha256((firmware/dll).read_bytes()).hexdigest(),'names':required}
+            if dll=='WLANLib.dll':
+                symbols={symbol.name.decode():symbol for symbol in module.DIRECTORY_ENTRY_EXPORT.symbols if symbol.name}
+                connect_name='?WLAN_Connect@@YAHPBGW4_NDIS_802_11_NETWORK_INFRASTRUCTURE@@W4_NDIS_802_11_AUTHENTICATION_MODE@@W4_NDIS_802_11_WEP_STATUS@@K0KK00@Z'
+                if connect_name not in symbols: raise ValueError('MET802 ten-argument Connect export missing')
+                power_name='?WLAN_PowerOn@@YAHXZ'
+                required.append(connect_name)
+                target=symbols[connect_name]; anchor=symbols[power_name]; cancel=symbols['?WLAN_ConnectCancel@@YAHXZ']
+                if (target.ordinal,anchor.ordinal,cancel.ordinal)!=(7,36,8): raise ValueError('Unsupported MET802 ordinal layout')
+                prologue=module.get_data(target.address,32)
+                if prologue.hex()!='f0402de9dcd04de20370a0e10260a0e10150a0e10040a0e10030a0e34020a0e3': raise ValueError('Unsupported MET802 Connect prologue')
+                relocations=[entry.rva for block in getattr(module,'DIRECTORY_ENTRY_BASERELOC',[]) for entry in block.entries if entry.type]
+                if any(target.address<=rva<target.address+32 for rva in relocations): raise ValueError('Connect fingerprint contains relocation')
+                (out/'connect_target.h').write_text(
+                    '/* Generated from local MET802 WLANLib.dll; no firmware upload. */\n'
+                    +'#define CONNECT_TARGET_NAME L"'+connect_name+'"\n'
+                    +f'#define CONNECT_TARGET_ORDINAL {target.ordinal}\n#define CONNECT_ANCHOR_ORDINAL {anchor.ordinal}\n'
+                    +f'#define CONNECT_CANCEL_ORDINAL {cancel.ordinal}\n'
+                    +f'#define CONNECT_ANCHOR_DELTA {anchor.address-target.address}UL\n'
+                    +'static const unsigned char connectTargetPrologue[32]={'+','.join(hex(x) for x in prologue)+'};\n',encoding='utf-8')
+                dynamic_exports[dll]['connect_fallback']={'name':connect_name,'ordinal':target.ordinal,'anchor_ordinal':anchor.ordinal,'cancel_ordinal':cancel.ordinal,'anchor_delta':anchor.address-target.address,'prologue':prologue.hex()}
 
     assembly=['.syntax unified','.arm','.section .text.api,"ax",%progbits']
     assembly += ['.global __aeabi_memclr4','__aeabi_memclr4:','cmp r1, #0','bxeq lr','mov r2, #0','1:','strb r2, [r0], #1','subs r1, r1, #1','bne 1b','bx lr',

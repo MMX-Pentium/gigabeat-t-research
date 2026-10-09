@@ -2,6 +2,8 @@
 
 2026-10-10。ユーザー取得の `MET802_firmware/NK.bin` をローカルで展開して静的解析した。実機での接続試験は未実施。ここで示すVAはこのダンプの値であり、アプリが固定アドレスを呼ぶための値ではない。
 
+追補：v2の実機では、AP選択前に `Error:127 WLAN_Connect` が表示された。10引数版の名前はROMに存在するものの、実行時の名前解決に成功していない。これはAP認証やDHCPの失敗ではない。名前解決とv3の検査付き取得については[名前解決の追加解析](met802-name-resolution.md)を参照。
+
 ## 判明した原因
 
 MET802のWLANLib.dllは、US版Tシリーズ1.2の7引数 `WLAN_Connect` を公開していない。代わりに10引数版と構造体版を公開する。旧WiFiConnectのGetProcAddress対象名が存在しないことを確認した。これはError127の具体的な原因候補となる。ユーザーの旧画面には失敗API名がなかったため、その実行時Error127がこの箇所だったこと自体は未確定。
@@ -18,7 +20,7 @@ MET802のWLANLib.dllは、US版Tシリーズ1.2の7引数 `WLAN_Connect` を公�
 
 ## 公開APIの相違
 
-WLANLibのImageBaseは `0x02b70000`、WiFiCommonは `0x02b80000`。WLANLibの名前付きexportはUS版28件に対し実機49件。WiFiCommonは149件に対し228件。従来APIの多くは名前が維持されてもordinalが変わっている。旧ROMのordinalをフォールバックに使わない。
+WLANLibのImageBaseは `0x02b70000`、WiFiCommonは `0x02b80000`。WLANLibの名前付きexportはUS版28件に対し実機49件。WiFiCommonは149件に対し228件。従来APIの多くは名前が維持されてもordinalが変わっている。旧ROMのordinalをフォールバックに使わない。v3では実機ROMの番号と命令列を検証したWLAN_Connectに限り、名前解決失敗時の番号取得を追加する。
 
 実機の10引数版（ordinal7、VA `0x02b7275c`）の名前は次の通り。
 

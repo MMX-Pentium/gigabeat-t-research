@@ -16,6 +16,8 @@ DYNAMIC={
 '?GetInstance@CWiFiSettingDB@@SA?AW4SD_RESULT@@PAPAV1@@Z':'dbGet',
 '?GetNetCfgList@CWiFiSettingDB@@QBAABUtagNetCfgList@@XZ':'dbList',
 '?Shutdown@CWiFiSettingDB@@SA?AW4SD_RESULT@@XZ':'dbShutdown'}
+CONNECT_NAME=next(name for name,role in DYNAMIC.items() if role=='connect')
+PROLOGUE=bytes.fromhex('f0402de9dcd04de20370a0e10260a0e10150a0e10040a0e10030a0e34020a0e3')
 VARS=('getPower','getLink','apiError','powerOn','disconnectAP','cancelConnect','connectAP','setIP','getIP','dbGet','dbList','dbShutdown')
 class Machine(Common):
  def __init__(self,base):
@@ -29,6 +31,9 @@ class Machine(Common):
   self.dynamic={}
   for i,(ex,role) in enumerate(DYNAMIC.items()):
    a=STUB+0x1000+i*4;self.dynamic[ex]=a;self.apis[a]=role
+  self.connect_pointer=STUB+0x4000;self.uc.mem_write(self.connect_pointer,PROLOGUE);self.apis[self.connect_pointer]='connect';self.dynamic[CONNECT_NAME]=self.connect_pointer
+  self.power_pointer=self.connect_pointer+0x900;self.dynamic['?WLAN_PowerOn@@YAHXZ']=self.power_pointer;self.apis[self.power_pointer]='on'
+  self.ordinal={7:self.connect_pointer,36:self.power_pointer,8:self.dynamic['?WLAN_ConnectCancel@@YAHXZ']};self.max_export_name=None;self.lookup_error=127
   self.calls=[];self.power=0;self.connected=False;self.ip='0.0.0.0';self.ssid='Saved AP';self.stop_set=False;self.waits=[0];self.error=42;self.fail=set();self.duplicate=False;self.missing=set();self.worker_done=False;self.file_attributes=0;self.file_exists=True;self.connect_sets_stop=False;self.cancel_clears_busy=True;self.link_sequence=[]
   self.thread_fail_call=0;self.thread_calls=0;self.missing_dll=set()
   self.profile=self.make_profile();self.dbptr=STACK+0x1000;self.listptr=STACK+0x2000
@@ -86,11 +91,16 @@ class Machine(Common):
   elif n=='CreateThread':
    self.calls.append((n,args[2]));self.thread_calls+=1;ret=0 if self.thread_calls==self.thread_fail_call else 34 if args[2]==self.address('cancelMonitor') else 33
   elif n=='GetLastError':ret=self.error
+  elif n=='SetLastError':self.error=args[0]
   elif n=='LoadLibraryW':
    path=self.string(args[0]);self.calls.append((n,path));ret=0 if path in self.missing_dll else 44
    if not ret:self.error=126
   elif n=='GetProcAddressW':
-   ex=self.string(args[1]);assert ex in DYNAMIC,ex;self.calls.append((n,ex));ret=0 if ex in self.missing else self.dynamic[ex]
+   if args[1]<=0xffff:
+    ordinal=args[1];self.calls.append((n,ordinal));ret=self.ordinal.get(ordinal,0)
+   else:
+    ex=self.string(args[1]);assert ex in DYNAMIC,ex;self.calls.append((n,ex));ret=0 if ex in self.missing or (self.max_export_name is not None and len(ex)>self.max_export_name) else self.dynamic[ex]
+    if not ret:self.error=self.lookup_error
   elif n=='FindWindowW':self.calls.append((n,self.string(args[0]),self.string(args[1])));ret=9
   elif n=='GetMessageW':ret=0
   elif n=='GetSystemMetrics':ret=240 if args[0]==0 else 320
@@ -161,7 +171,7 @@ def tests(base):
  check('Missing WLAN export blocks initial load and later OK retry safely',missingapi)
  def dependency_name(m):
   m.writeint('workerThread',0);m.missing.add(next(iter(DYNAMIC)));m.call('entry');assert m.string(m.integer('failedAPI'))=='WLAN_GetPowerStatus' and m.integer('lastError')==127
-  m.call('procedure',9,15,0,0);assert ('DrawTextW','WLAN_GetPowerStatus') in m.calls
+  m.call('procedure',9,15,0,0);assert ('DrawTextW','Resolve: WLAN_GetPowerStatus') in m.calls
  check('Missing export names the first failing API on screen',dependency_name)
  def dllfailure(m):
   m.writeint('workerThread',0);m.missing_dll.add('\\Windows\\WLANLib.dll');m.call('entry');assert m.string(m.integer('failedAPI'))=='\\Windows\\WLANLib.dll' and m.integer('lastError')==126 and not m.has('dbGet')
@@ -188,6 +198,38 @@ def tests(base):
  def enterprise(m):
   m.writeint('workerThread',0);m.writeint('apiReady',1);m.uc.mem_write(m.address('profiles')+0x54,struct.pack('<I',3));m.call('procedure',9,0x100,13,0);assert m.integer('lastError')==0x10013 and not m.has('CreateThread') and not m.has('connect')
  check('Unsupported enterprise authentication rejected before connection worker',enterprise)
+ def longname(m):
+  m.writeint('workerThread',0);m.max_export_name=128;m.call('entry');assert m.integer('apiReady')==1 and m.has('dbGet') and m.integer('connectAP')==m.connect_pointer
+  assert [c[1] for c in m.has('GetProcAddressW') if isinstance(c[1],int)]==[36,8,7]
+ check('Simulated 128-character name limit permits verified MET802 ordinal only',longname)
+ def nofallback(m):
+  m.writeint('workerThread',0);m.call('entry');assert not [c for c in m.has('GetProcAddressW') if isinstance(c[1],int)]
+ check('Successful named lookup never queries ordinals',nofallback)
+ def ordinal_call(m):
+  m.writeint('library',44);m.max_export_name=128;m.call('resolveConnect',44);assert m.uc.reg_read(UC_ARM_REG_R0)==m.connect_pointer
+  m.writeint('connectAP',m.connect_pointer);m.call('monitor',0);assert len(m.has('connect'))==1 and m.integer('stage')==7
+ check('Verified ordinal candidate receives the exact ten-argument ABI',ordinal_call)
+ def wronganchor(m):
+  m.writeint('workerThread',0);m.max_export_name=128;m.ordinal[36]+=4;m.call('entry');assert not m.integer('apiReady') and not m.has('dbGet') and ('GetProcAddressW',7) not in m.calls and m.string(m.integer('failedAPI'))=='WLAN_Connect / PowerOn anchor'
+ check('Mismatched named PowerOn anchor rejects ordinal before code read',wronganchor)
+ def wrongcancel(m):
+  m.writeint('workerThread',0);m.max_export_name=128;m.ordinal[8]+=4;m.call('entry');assert not m.integer('apiReady') and not m.has('dbGet') and ('GetProcAddressW',7) not in m.calls and m.string(m.integer('failedAPI'))=='WLAN_Connect / Cancel anchor'
+ check('Mismatched named ConnectCancel anchor rejects candidate',wrongcancel)
+ def wrongordinal(m):
+  m.writeint('workerThread',0);m.max_export_name=128;m.ordinal[7]+=4;m.call('entry');assert not m.integer('apiReady') and not m.has('dbGet') and m.string(m.integer('failedAPI'))=='WLAN_Connect / layout'
+ check('Incorrect Connect ordinal address fails relative-layout guard',wrongordinal)
+ def badprologue(m):
+  m.writeint('workerThread',0);m.max_export_name=128;m.uc.mem_write(m.connect_pointer+31,b'\xff');m.call('entry');assert not m.integer('apiReady') and not m.has('dbGet') and m.integer('lastError')==127 and m.string(m.integer('failedAPI'))=='WLAN_Connect / prologue'
+ check('Modified final fingerprint byte rejects unknown ROM code',badprologue)
+ def absentordinal(m):
+  m.writeint('workerThread',0);m.max_export_name=128;m.ordinal[7]=0;m.call('entry');assert not m.integer('apiReady') and not m.has('dbGet') and m.string(m.integer('failedAPI'))=='WLAN_Connect / ordinal 7'
+ check('Missing Connect ordinal safely blocks profile access',absentordinal)
+ def runtimeerror(m):
+  m.fail.add('connect');m.error=127;m.call('monitor',0);m.call('procedure',9,15,0,0);assert ('DrawTextW','Call: WLAN_Connect') in m.calls
+ check('Native WLAN error 127 is labelled Call rather than Resolve',runtimeerror)
+ def lookupgle(m):
+  m.writeint('workerThread',0);m.max_export_name=128;m.lookup_error=87;m.call('entry');m.call('procedure',9,15,0,0);assert m.integer('nameLookupError')==87 and ('DrawTextW','Name lookup GLE: 87') in m.calls
+ check('Named lookup actual OS error retained for diagnosis after fallback',lookupgle)
  return results
 if __name__=='__main__':
  report={'scope':'Actual ARM PE; simulated CE/ROM API calls only. Physical AP authentication, DHCP, concurrency and ROM API behavior remain unverified. No device access.','sha256':hashlib.sha256((HERE/'generated/WiFiConnect.exe').read_bytes()).hexdigest(),'runs':[]}
