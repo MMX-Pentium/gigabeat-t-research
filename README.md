@@ -7,6 +7,8 @@
 - [内蔵診断アプリの調査](analysis/builtin-apps/report.md)
 - [MET802の無線LAN電源制御の解析](analysis/wifi/REPORT.md)
 - [無線LAN電源の復帰を試みる常駐アプリ](tools/ce-wifi/README.md)
+- [純正保存APで認証・IP取得するWiFiConnect](tools/ce-wifi/CONNECT.md)
+- [純正画面起動前の無線LAN接続の追加解析](analysis/wifi/CONNECTION.md)
 
 MTPツールは`tools/mtp-sender/dist/mtp-send.exe`へビルドする。原ファームウェア・展開モジュール・生成EXEはGit管理から除外している。解析スクリプトの入力は作業フォルダーの`gbt_update_1_2_us`。
 

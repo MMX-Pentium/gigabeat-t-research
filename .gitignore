@@ -14,6 +14,7 @@
 /tools/ce-regedit/generated/
 /tools/ce-wifi/generated/
 /ce-wifi-arm.zip
+/ce-wifi-connect-arm.zip
 /ce-filer-arm.zip
 *.jsonl
 __pycache__/

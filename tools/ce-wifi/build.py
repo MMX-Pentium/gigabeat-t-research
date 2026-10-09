@@ -91,12 +91,15 @@ def pe_image(elf, apis, ordinal_map):
     return bytes(result)
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--llvm',type=Path,default=ROOT/'tools/toolchain/clang+llvm-23.1.3-x86_64-pc-windows-msvc/bin'); a=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--llvm',type=Path,default=ROOT/'tools/toolchain/clang+llvm-23.1.3-x86_64-pc-windows-msvc/bin'); p.add_argument('--connect',action='store_true',help='Build WiFiConnect instead of WiFiHold'); a=p.parse_args()
+    stem='connect' if a.connect else 'wifi'
+    executable='WiFiConnect.exe' if a.connect else 'WiFiHold.exe'
     out=HERE/'generated'; out.mkdir(exist_ok=True)
     exports=pefile.PE(str(ROOT/'gbt_update_1_2_us/FW/nkbin_dump/coredll.dll'))
     ordinal_map={s.name.decode():s.ordinal for s in exports.DIRECTORY_ENTRY_EXPORT.symbols if s.name}
     import re
     header=(HERE/'ce_abi.h').read_text(encoding='utf-8')
+    if a.connect: header += (HERE/'connect_abi.h').read_text(encoding='utf-8')
     apis=re.findall(r'extern\s+[^;\n]*?\b(\w+)\s*\(',header)
     apis=list(dict.fromkeys(apis))
     missing=[n for n in apis if n not in ordinal_map]
@@ -113,17 +116,17 @@ def main():
     (out/'layout.ld').write_text(linker)
     compiler=a.llvm/'clang.exe'; linker_exe=a.llvm/'ld.lld.exe'
     common=[str(compiler),'--target=armv4t-none-eabi','-march=armv4t','-marm','-mfloat-abi=soft','-Os','-ffreestanding','-fshort-wchar','-fno-builtin','-fno-stack-protector','-fno-unwind-tables','-fno-asynchronous-unwind-tables','-Wall','-Wextra','-Werror','-c']
-    for source in [HERE/'wifi.c',out/'imports.s']:
+    for source in [HERE/(stem+'.c'),out/'imports.s']:
         flags=common if source.suffix=='.c' else [str(compiler),'--target=armv4t-none-eabi','-march=armv4t','-marm','-c']
         subprocess.run(flags+[str(source),'-o',str(out/(source.stem+'.o'))],check=True)
-    subprocess.run([str(linker_exe),'-T',str(out/'layout.ld'),'--emit-relocs',str(out/'wifi.o'),str(out/'imports.o'),'-o',str(out/'wifi.elf')],check=True)
-    elf=ELF(out/'wifi.elf'); image=pe_image(elf,apis,ordinal_map)
-    dest=out/'WiFiHold.exe'; dest.write_bytes(image)
+    subprocess.run([str(linker_exe),'-T',str(out/'layout.ld'),'--emit-relocs',str(out/(stem+'.o')),str(out/'imports.o'),'-o',str(out/(stem+'.elf'))],check=True)
+    elf=ELF(out/(stem+'.elf')); image=pe_image(elf,apis,ordinal_map)
+    dest=out/executable; dest.write_bytes(image)
     pe=pefile.PE(data=image)
     if pe.OPTIONAL_HEADER.Subsystem!=9 or pe.FILE_HEADER.Machine!=0x1c0: raise ValueError('CE header mismatch')
     if len(pe.DIRECTORY_ENTRY_IMPORT[0].imports)!=len(apis): raise ValueError('Import mismatch')
     report={'sha256':hashlib.sha256(image).hexdigest(),'bytes':len(image),'machine':'0x1c0','subsystem':9,'entry_rva':hex(elf.entry-BASE),'imports':{n:ordinal_map[n] for n in apis},'base_relocations':len(elf.absolute_relocations()),'runtime_verified':False}
-    (out/'build-report.json').write_text(json.dumps(report,indent=2))
+    (out/('connect-build-report.json' if a.connect else 'build-report.json')).write_text(json.dumps(report,indent=2))
     print(json.dumps(report,indent=2))
 
 if __name__=='__main__': main()
