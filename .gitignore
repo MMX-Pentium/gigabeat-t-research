@@ -14,6 +14,10 @@
 /tools/ce-regedit/generated/
 /tools/ce-wifi/generated/
 /tools/ce-diskdump/generated/
+/tools/ce-compat/generated/
+/tools/ce-mtp-export/generated/
+/ce-mtp-export-arm.zip
+/ce-wifi-connect-arm/
 /ce-wifi-arm.zip
 /ce-wifi-connect-arm.zip
 /ce-filer-arm.zip
@@ -32,3 +36,6 @@ __pycache__/
 /analysis/wifi/*.json
 /analysis/wifi/*.asm
 /analysis/wifi/*.txt
+/analysis/mtp-export/*.asm
+/analysis/mtp-export/*.txt
+/analysis/mtp-export/*.json

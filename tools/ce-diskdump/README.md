@@ -1,5 +1,7 @@
 # gigabeat T ディスク読み出しブリッジ
 
+追補：ユーザーの実機観測で、コピー先のファイルがMTPに表示されないことが判明した。この版は物理ファイルをコピーするだけで、純正メディアDBへのMTPオブジェクト登録を行わない。以下の「MTPで取得できる」という想定は未成立。追加解析は[オブジェクト公開経路](../../analysis/mtp-export/objects.md)を参照。
+
 Windows CE 5 / ARM 向けの `DiskDump.exe`。MTP に公開されていない内部ディスク `\Hard Disk\`（OS パーティション、`nk.bin` が置かれている場所）を列挙し、通常ファイルを MTP で見えるデータパーティション `\Hard Disk2\apps\DiskDump\` へコピーする。あわせて `manifest.txt`（UTF-16LE）を書くので、PC 側の `mtp-send.exe download` で一覧と `nk.bin` を取得できる。
 
 ## 動機

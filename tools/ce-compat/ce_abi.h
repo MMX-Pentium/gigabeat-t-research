@@ -1,0 +1,87 @@
+#ifndef WIFI_CE_ABI_H
+#define WIFI_CE_ABI_H
+/* Windows CE 5 ARM, 32-bit native ABI. No desktop SDK or CRT. */
+typedef unsigned long DWORD;
+typedef unsigned int UINT;
+typedef int BOOL;
+typedef long LONG;
+typedef unsigned short WCHAR;
+typedef void *HANDLE;
+typedef HANDLE HWND;
+typedef HANDLE HDC;
+typedef HANDLE HINSTANCE;
+typedef HANDLE HBRUSH;
+typedef unsigned int WPARAM;
+typedef long LPARAM;
+typedef long LRESULT;
+typedef DWORD COLORREF;
+typedef struct { LONG x,y; } POINT;
+typedef struct { LONG left,top,right,bottom; } RECT;
+typedef LRESULT (*WNDPROC)(HWND,UINT,WPARAM,LPARAM);
+typedef struct { UINT style; WNDPROC lpfnWndProc; int cbClsExtra,cbWndExtra;
+    HINSTANCE hInstance; HANDLE hIcon,hCursor; HBRUSH hbrBackground;
+    const WCHAR *lpszMenuName,*lpszClassName; } WNDCLASSW;
+typedef struct { HWND hwnd; UINT message; WPARAM wParam; LPARAM lParam; DWORD time; POINT pt; } MSG;
+typedef struct { HDC hdc; BOOL fErase; RECT rcPaint; BOOL fRestore,fIncUpdate; unsigned char rgbReserved[32]; } PAINTSTRUCT;
+#define NULL ((void *)0)
+#define WM_DESTROY 2
+#define WM_ACTIVATE 6
+#define WM_PAINT 15
+#define WM_CLOSE 16
+#define WM_KEYDOWN 0x100
+#define WM_SYSKEYDOWN 0x104
+#define WM_HOTKEY 0x312
+#define WM_APP 0x8000
+#define VK_BACK 8
+#define VK_RETURN 13
+#define VK_ESCAPE 27
+#define VK_HOME 0x24
+#define VK_LWIN 0x5b
+#define VK_RWIN 0x5c
+#define VK_PLAY 0xfa
+#define VK_MEDIA_PLAY_PAUSE 0xb3
+#define WAIT_OBJECT_0 0
+#define WAIT_TIMEOUT 258
+#define INFINITE 0xffffffffUL
+#define DT_LEFT 0
+#define DT_SINGLELINE 0x20
+#define DT_END_ELLIPSIS 0x8000
+#define TRANSPARENT 1
+#define DEFAULT_GUI_FONT 17
+#define RGB(r,g,b) ((COLORREF)((r)|((g)<<8)|((b)<<16)))
+extern HINSTANCE GetModuleHandleW(const WCHAR *);
+extern unsigned short RegisterClassW(const WNDCLASSW *);
+extern HWND CreateWindowExW(DWORD,const WCHAR *,const WCHAR *,DWORD,int,int,int,int,HWND,HANDLE,HINSTANCE,void *);
+extern LRESULT DefWindowProcW(HWND,UINT,WPARAM,LPARAM);
+extern BOOL ShowWindow(HWND,int);
+extern BOOL UpdateWindow(HWND);
+extern BOOL SetForegroundWindow(HWND);
+extern HWND SetFocus(HWND);
+extern BOOL GetMessageW(MSG *,HWND,UINT,UINT);
+extern BOOL TranslateMessage(const MSG *);
+extern LRESULT DispatchMessageW(const MSG *);
+extern void PostQuitMessage(int);
+extern BOOL DestroyWindow(HWND);
+extern int GetSystemMetrics(int);
+extern BOOL InvalidateRect(HWND,const RECT *,BOOL);
+extern HDC BeginPaint(HWND,PAINTSTRUCT *);
+extern BOOL EndPaint(HWND,const PAINTSTRUCT *);
+extern BOOL GetClientRect(HWND,RECT *);
+extern int SetBkMode(HDC,int);
+extern COLORREF SetTextColor(HDC,COLORREF);
+extern int FillRect(HDC,const RECT *,HBRUSH);
+extern HBRUSH CreateSolidBrush(COLORREF);
+extern BOOL DeleteObject(HANDLE);
+extern int DrawTextW(HDC,const WCHAR *,int,RECT *,UINT);
+extern HANDLE SelectObject(HDC,HANDLE);
+extern HANDLE GetStockObject(int);
+extern DWORD GetLastError(void);
+extern void ExitThread(DWORD);
+extern HANDLE LoadLibraryW(const WCHAR *);
+extern BOOL FreeLibrary(HANDLE);
+extern void *GetProcAddressW(HANDLE,const WCHAR *);
+typedef char abi_msg_size[(sizeof(MSG)==28)?1:-1];
+typedef char abi_wndclass_size[(sizeof(WNDCLASSW)==40)?1:-1];
+typedef char abi_paint_size[(sizeof(PAINTSTRUCT)==64)?1:-1];
+typedef char abi_dword_size[(sizeof(DWORD)==4)?1:-1];
+#endif
