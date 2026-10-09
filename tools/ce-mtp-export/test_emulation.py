@@ -30,7 +30,7 @@ class Machine:
             for offset,name in [(0,'QI'),(8,'Release'),(0x38,'SetProperty'),(0x4c,'Relate')]:self.put(table+offset,self.dynamic[name])
         self.calls=[];self.error=0;self.missing=set();self.qi_ok=True;self.lib_ok=True;self.absent_helper=False
         self.stop=False;self.available=0x70000000;self.enum={};self.next_handle=100;self.item=500
-        self.find_result=1;self.adjust_result=0;self.copy_fail=set();self.dir_fail=set();self.signal_fail=False;self.com_fail=False;self.com_result=0;self.lookup_error=127;self.cancel_after_copy=False;self.root_relate_fail=False;self.parents={}
+        self.find_result=1;self.adjust_result=0;self.copy_fail=set();self.dir_fail=set();self.signal_fail=False;self.com_fail=False;self.com_result=0;self.lookup_error=127;self.cancel_after_copy=False;self.root_relate_fail=False;self.property_fail=0;self.property_fail_name=None;self.parents={}
         self.fs={'\\Hard Disk':None,'\\Hard Disk\\nk.bin':12,'\\Hard Disk\\folder':None,'\\Hard Disk\\folder\\a.txt':3,
                  '\\Hard Disk2':None,'\\Hard Disk2\\normal.bin':9,'\\Hard Disk2\\MtpExport-old':None,
                  '\\Hard Disk2\\MtpExport-old\\secret.bin':99}
@@ -77,7 +77,7 @@ class Machine:
             assert path.startswith('\\Hard Disk2\\MtpExport-'),path
             self.item+=1;self.put(a[5],self.item);self.calls.append((n,a[0],a[1],path,self.item));r=self.find_result
         elif n=='SetProperty':
-            assert a[0]==B;assert a[2] in [2,0x19];s=self.string(a[3]);assert a[4]==len((s+'\0').encode('utf-16le'));self.calls.append((n,B,a[1],a[2],s));r=0
+            assert a[0]==B;assert a[2] in [2,0x19];s=self.string(a[3]);assert a[4]==len((s+'\0').encode('utf-16le'));self.calls.append((n,B,a[1],a[2],s));r=0x80004005 if a[2]==self.property_fail and (self.property_fail_name is None or s==self.property_fail_name) else 0
         elif n=='Relate':
             assert a[0]==B and a[2]==4;self.calls.append((n,B,a[1],a[3]));self.parents[a[1]]=a[3];r=0x80004005 if a[3]==0 and self.root_relate_fail else 0
         elif n=='AdjustItemForMtp':
@@ -175,7 +175,36 @@ def tests(base):
     check('Root explicitly relates to parent zero and overrides OI parent sentinel; children retain protection only',root_parent)
     def root_failed(m):
         m.root_relate_fail=True;m.call('run');assert m.get('failed')==1 and not m.has('CopyFileW') and not m.has('AdjustItemForMtp') and not m.has('EventModify') and m.get('completed')==0
+        assert m.string(m.get('failureApi'))=='DB Relate root (0)' and m.get('failureItem')==501
     check('Failed native root relation prevents publication and PMC signal',root_failed)
+    def find_failure(m):
+        m.find_result=0x80004005;m.call('run');assert m.get('stage')==3 and m.get('failed')==1
+        assert m.string(m.get('failureApi'))=='DB FindOrCreateItem' and m.get('failureError')==0x80004005
+        assert not m.has('SetProperty') and not m.has('CopyFileW') and not m.has('EventModify')
+    check('Root FindOrCreate failure identifies the real API before copy',find_failure)
+    for prop,label in [(2,'DB SetProperty name (2)'),(25,'DB SetProperty title (25)')]:
+        def property_failure(m,prop=prop,label=label):
+            m.property_fail=prop;m.call('run');assert m.get('failed')==1 and m.get('stage')==3
+            assert m.string(m.get('failureApi'))==label and m.get('failureItem')==501
+            assert not m.has('Relate') and not m.has('EventModify')
+        check('Root property failure labelled '+str(prop),property_failure)
+    def adjust_failure(m):
+        m.adjust_result=0x80004005;m.call('run');assert m.get('failed')==1 and m.get('stage')==3
+        assert m.string(m.get('failureApi'))=='DB Adjust root' and m.get('failureItem')==501
+        assert not m.has('CopyFileW') and not m.has('EventModify')
+    check('Root Adjust failure is not mislabelled as directory creation',adjust_failure)
+    def preserved_failure(m):
+        m.copy_fail.add('\\Hard Disk\\nk.bin');m.write('mode',1);m.call('run');assert m.get('completed')==1
+        assert m.string(m.get('lastApi'))=='Signal PMC/Started'
+        assert m.string(m.get('failureApi'))=='CopyFileW' and m.get('failureError')==5
+    check('Later success retains a coherent error code and operation pair',preserved_failure)
+    def first_failure(m):
+        m.copy_fail.add('\\Hard Disk\\nk.bin');m.property_fail=2;m.property_fail_name='a.txt';m.write('mode',1);m.call('run')
+        assert m.get('failed')==2 and m.get('lastError')==0x80004005
+        assert m.string(m.get('failureApi'))=='CopyFileW' and m.get('failureError')==5 and m.get('failureItem')==502
+    check('First failure is retained even after another API fails',first_failure)
+
+
     def both(m):
         m.write('mode',3);m.call('run');assert m.get('copied')==3 and m.get('skipped')>=2
         paths=[c[1] for c in m.has('CopyFileW')];assert set(paths)=={'\\Hard Disk\\nk.bin','\\Hard Disk\\folder\\a.txt','\\Hard Disk2\\normal.bin'}
@@ -209,6 +238,7 @@ def tests(base):
     check('16 MiB reserve enforced before copy',space)
     def existing(m):
         m.find_result=0;m.call('run');assert not m.has('SetProperty') and not m.has('AdjustItemForMtp') and not m.has('EventModify')
+        assert m.string(m.get('lastApi'))=='DB existing item; skipped' and m.get('lastError')==183
     check('Existing record is never changed',existing)
     def collision(m):
         m.fs['\\Hard Disk2\\MtpExport-1000']=None;m.call('run');assert m.has('CreateDirectoryW')[1][1].endswith('MtpExport-1001') and m.get('completed')==1

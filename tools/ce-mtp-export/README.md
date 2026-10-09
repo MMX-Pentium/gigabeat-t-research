@@ -39,7 +39,7 @@ IDは実機の一覧に出たものを使う。既存のPC保存先は上書き�
 
 モードはNK.binのみ（既定）、Hard Disk配下、Hard Disk2配下、両方。取得範囲を変更して再実行する場合は一度終了する。各実行で新しいsnapshotフォルダーを作り、前のコピーを上書きしない。
 
-Stage 1はDLL/COM準備、2はライブラリと既知IID確認、3はsnapshotルート、4はコピー・登録、5はPMC開始イベント。`Files copied/published`はコピーと登録が成功したファイル数、Skippedは対象外・上限等、Failuresはコピー・登録等の失敗数。ErrorはWin32エラーまたはHRESULTを16進表示する。イベントの通知成功はUSB/WPD動作の成功を意味しない。
+Stage 1はDLL/COM準備、2はライブラリと既知IID確認、3はsnapshotルート、4はコピー・登録、5はPMC開始イベント。`Files copied/published`はコピーと登録が成功したファイル数、Skippedは対象外・上限等、Failuresはコピー・登録等の失敗数。ErrorはWin32エラーまたはHRESULTを16進表示する。Failuresがある場合は最初の失敗API・Error・Failed item IDを保持し、後続の成功や別の失敗で上書きしない。イベントの通知成功はUSB/WPD動作の成功を意味しない。
 
 ## 制限・残る変更
 
@@ -57,11 +57,11 @@ Stage 1はDLL/COM準備、2はライブラリと既知IID確認、3はsnapshot�
 
 ## 検証
 
-実ARM PEの34ケース×2ロードアドレス、計68件合格。スナップショットのみの公開、親ID0のルート登録、子の関係、既知IID不一致拒否、native/確認済みインターフェースの使い分け、容量・サイズ・中断・部分失敗、イベント通知条件、DLL解放前のjoinを確認。CompatInfoは6件合格。APIはスタブであり、実機のCOM/DB/USB・Windowsの一覧・ファイル取得は未確認。
+実ARM PEの40ケース×2ロードアドレス、計80件合格。スナップショットのみの公開、親ID0のルート登録、子の関係、既知IID不一致拒否、native/確認済みインターフェースの使い分け、容量・サイズ・中断・部分失敗、イベント通知条件、DLL解放前のjoinを確認。CompatInfoは6件合格。APIはスタブであり、実機のCOM/DB/USB・Windowsの一覧・ファイル取得は未確認。
 
 ビルド: `python tools/ce-mtp-export/build.py`。テスト: `python tools/ce-mtp-export/test_emulation.py`。
 
-MtpExport.exe（14,336 bytes）SHA-256: `46b90eb53eefe184aca1819d35cc3beff8576768d4c040c0937c641a5f25c0bd`。
+MtpExport.exe（14,848 bytes）SHA-256: `00f7b92f4373c1d3458dcfb0842c7a4257ca6c9dcb14cc821017f0ec49bacff3`。
 
 [解析レポート](../../analysis/mtp-export/REPORT.md)に根拠と未確認事項を記録している。
 
@@ -72,3 +72,9 @@ Claude CLI（Sonnet）の読み取り専用レビューも実施。失敗コピ�
 旧版は非対応のCoInitializeを名前で探していた。解析済みole32.dllのexportにも存在せず、純正mstransfer.exeはCoInitializeExをimportしている。CoInitializeEx(NULL, COINIT_MULTITHREADED=0)へ修正した。Find: はGetProcAddressWによる検索、Call: は関数実行での失敗を区別する。S_FALSEも成功としてCoUninitializeと対応させる。実機でこの先の初期化に成功するかは未確認。
 
 根拠: [Microsoft CE CoInitialize](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms863914%28v%3Dmsdn.10%29)、[CoInitializeEx](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms863915%28v%3Dmsdn.10%29)。
+
+## Stage 3 / Failures 1 / 0x80004005 の診断版
+
+旧版のCreate snapshot directory表示はDB登録でも残っていた。Failures=1からディレクトリ作成後のregisterItem内で停止したと判断できる。この版はDB FindOrCreateItem、DB SetProperty name (2)、DB SetProperty title (25)、DB Relate root (0)、DB Adjust rootを個別表示し、最初の失敗IDも表示する。再転送してAPI名・Error・Failed item IDを確認する。
+
+純正MTPがCOM生成後に行う媒体DB初期化（vtable+0x0c）の欠落が確認され、E_FAILの原因候補になった。しかし、その初期化は失敗時に既存DBを削除し得るため、診断版にはまだ追加していない。MTP公開成功を保証する修正ではない。[追加解析](../../analysis/mtp-export/stage3-init.md)に根拠と未確認事項を記した。Claude CLIの読み取り専用レビューを実施し、最初の失敗保持・表示順序・失敗IDの改善も反映した。

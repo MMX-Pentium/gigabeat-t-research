@@ -14,11 +14,12 @@ items = {
     'compat-info.md': ROOT/'tools/ce-compat/README.md',
     'startup.md': ROOT/'analysis/mtp-export/startup.md',
     'objects.md': ROOT/'analysis/mtp-export/objects.md',
+    'stage3-init.md': ROOT/'analysis/mtp-export/stage3-init.md',
 }
 with ZipFile(output, 'w', ZIP_DEFLATED) as archive:
     for name,path in items.items(): archive.write(path,name)
     readme=(HERE/'README.md').read_text(encoding='utf-8')
-    archive.writestr('README.md',readme.replace('../../analysis/mtp-export/REPORT.md','ANALYSIS.md'))
+    archive.writestr('README.md',readme.replace('../../analysis/mtp-export/REPORT.md','ANALYSIS.md').replace('../../analysis/mtp-export/stage3-init.md','stage3-init.md'))
     report=(ROOT/'analysis/mtp-export/REPORT.md').read_text(encoding='utf-8')
     archive.writestr('ANALYSIS.md',report.replace('../../tools/ce-compat/README.md','compat-info.md').replace('../../tools/ce-mtp-export/README.md','README.md'))
     archive.writestr('SHA256.txt','\n'.join(hashlib.sha256(path.read_bytes()).hexdigest()+'  '+name for name,path in items.items())+'\n')
