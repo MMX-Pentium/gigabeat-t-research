@@ -39,6 +39,9 @@ class CliTests(unittest.TestCase):
             output_exists = output is not None and (self.root / output).exists()
             log_collision = output is not None and values.get("--log") is not None and os.path.normcase(values["--log"]) == os.path.normcase(output)
             self.assertTrue(required_missing or output_exists or log_collision, "Download must fail before device access")
+        elif args and args[0] in ("scan", "tree"):
+            # Only the dry-run planning path, which must not open a device session.
+            self.assertIn("--dry-run", args)
         else:
             self.assertIn(args, ([], ["help"], ["--help"], ["-h"], ["unknown"], ["help", "--dry-run"]))
         if json_output is None:
@@ -300,6 +303,47 @@ class CliTests(unittest.TestCase):
             del options[index:index + 2]
             with self.subTest(key=key):
                 self.error(self.invoke(["send-cescript", "--dry-run", *options]), "Required option: " + key)
+
+    def test_scan_plan_ranges(self):
+        cases = [
+            (["--from", "0x80000D0", "--to", "0x80000E0"], 0x80000D0, 0x80000E0),
+            (["--from", "0xB000000"], 0xB000000, 0xB000000),
+            (["--prefix", "0xB000000", "--count", "16"], 0xB000000, 0xB00000F),
+        ]
+        for options, low, high in cases:
+            with self.subTest(options=options):
+                result = self.invoke(["scan", "--dry-run", "--device", "nonexistent-test-device", *options])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                records = self.events(result)
+                self.assertEqual(len(records), 1)
+                self.assertEqual(records[0]["event"], "plan")
+                self.assertIs(records[0]["dry_run"], True)
+                self.assertEqual(records[0]["from"], low)
+                self.assertEqual(records[0]["to"], high)
+
+    def test_scan_rejects_bad_ranges(self):
+        self.error(self.invoke(["scan", "--dry-run", "--device", "d", "--from", "0x10", "--to", "0x5"]), "Handle range")
+        self.error(self.invoke(["scan", "--dry-run", "--device", "d", "--prefix", "0xFFFFFFF0", "--count", "0x100"]), "Handle range")
+        self.error(self.invoke(["scan", "--dry-run", "--device", "d"]), "Option --from or --prefix is required")
+        self.error(self.invoke(["scan", "--dry-run", "--from", "0x1"]), "Required option: --device")
+        self.error(self.invoke(["scan", "--dry-run", "--device", "d", "--from", "0x1", "--count", "4"]), "Option --count requires --prefix")
+        self.error(self.invoke(["scan", "--dry-run", "--device", "d", "--from", "0x1", "--other", "4"]), "Unknown option: --other")
+
+    def test_tree_plan(self):
+        result = self.invoke(["tree", "--dry-run", "--device", "nonexistent-test-device", "--parent", "s10001", "--depth", "3"])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        records = self.events(result)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["event"], "plan")
+        self.assertIs(records[0]["dry_run"], True)
+        self.assertEqual(records[0]["parent"], "s10001")
+        self.assertEqual(records[0]["depth"], 3)
+        self.assertEqual(records[0]["limit"], 2000)
+
+    def test_tree_rejects_bad_depth(self):
+        self.error(self.invoke(["tree", "--dry-run", "--device", "d", "--depth", "0"]), "--depth must be 1..32")
+        self.error(self.invoke(["tree", "--dry-run", "--device", "d", "--limit", "0"]), "--limit must be at least 1")
+        self.error(self.invoke(["tree", "--dry-run", "--depth", "2"]), "Required option: --device")
 
 
 if __name__ == "__main__":

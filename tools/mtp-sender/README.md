@@ -55,6 +55,48 @@ PowerShellでこのフォルダーへ移動する。
 .\dist\mtp-send.exe download --device 0 --object oB000005 --output .\DevLogo.fil
 ```
 
+## 隠れたオブジェクトの走査
+
+`ls` は端末が公開しているオブジェクトだけを返す。端末は内部にもっと多くのオブジェクトを持っており、オブジェクトIDを直接指定すれば問い合わせられる。`scan` はそのIDを範囲で走査し、`tree` は見つかったオブジェクトを子孫までたどる。
+
+```powershell
+# 端末に接続せず、走査範囲だけを確認する
+.\dist\mtp-send.exe scan --device 0 --prefix 0xB000000 --count 16 --dry-run
+
+# 0xB000000..0xB000FFF を走査してログに残す
+.\dist\mtp-send.exe scan --device 0 --from 0xB000000 --to 0xB000FFF --log .\scan-file.jsonl
+
+# 名前に含まれる語で絞り込む
+.\dist\mtp-send.exe scan --device 0 --from 0x8000000 --to 0x8000FFF --name firmware
+
+# 見つけた親IDから子孫をたどる
+.\dist\mtp-send.exe tree --device 0 --parent o80000D3 --depth 3 --limit 500
+```
+
+オブジェクトIDはWPDのMTPドライバがハンドルを16進で表したもの (`o80000D3` など)。`--from`/`--to` は10進と `0x` 付き16進の両方を受け付ける。`--count` は `--prefix` と組み合わせて使う。`--dry-run` は端末に接続せず予定だけを表示する。
+
+走査結果は `--json` と `--log` に対応する。`--log` のJSON Linesは [tree_report.py](tree_report.py) でツリー表示・パス一覧・ハンドル統計に変換できる。
+
+```powershell
+python .\tree_report.py --stats .\scan-folder.jsonl .\scan-file.jsonl
+python .\tree_report.py --name nk .\scan-file.jsonl
+```
+
+### 2026-10-09 実機で確認したこと
+
+gigabeat T (VID0930/PID001D) を接続した状態での結果。
+
+| 項目 | 結果 |
+|---|---|
+| ストレージ | `s10001` の1つのみ。`s10002` 以降は存在しない |
+| `ls` が返すルート | 6件 (Music, Albums, apps, DevIcon.fil, DevLogo.fil, WMPInfo.xml) |
+| ID走査で見つかるオブジェクト | 2830件 (フォルダー251、ファイル2402、画像177) |
+| 例 | `apps\MioAutoRun\Programs` 配下に約100アプリ、`Backup`、`Registry`、`Skin`、`Windows` など |
+| 隠れたオブジェクトのダウンロード | 端末が取得要求を失敗させる (`0x80004005`)。取得できるのは公開オブジェクトだけ |
+| `nk.bin` / `firmware` / `CEScript` / `KeyFiler.exe` | ID走査の範囲内には存在しない |
+
+**内部ディスク (`\Hard Disk\`) はMTPに公開されていない。** このストレージは端末が管理するメディア領域で、PCからMTPで入れた内容 (MioPocket一式など) がそのまま入っている。端末自身のOSやファームウェアのファイルはこの領域に無く、IDを走査しても見つからない。隠れたオブジェクトは名前とサイズまでは見えるが、データ本体は端末側が返さない。
+
 端末は読み取り専用で開く。既存の保存先は上書きしない。保存先フォルダーは先に作成する。途中データは同じフォルダーの一時ファイルへ書き、サイズ照合後に最終名へ移動する。エラー・サイズ不一致・Ctrl+Cでは一時ファイルを削除する。完了時はサイズとSHA-256を表示する。電源断やプロセス強制終了では`.mtp-download-*.partial`が残る場合がある。
 
 MTPで公開されないファイルやCE内部の任意パスを直接読む機能ではない。

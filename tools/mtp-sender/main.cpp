@@ -116,6 +116,8 @@ Args parse(int argc, wchar_t** argv) {
         {L"help", {}}, {L"devices", {L"--log"}},
         {L"ls", {L"--device", L"--parent", L"--log"}},
         {L"inspect", {L"--device", L"--object", L"--log"}},
+        {L"scan", {L"--device", L"--from", L"--to", L"--prefix", L"--count", L"--name", L"--dry-run", L"--log"}},
+        {L"tree", {L"--device", L"--parent", L"--depth", L"--limit", L"--name", L"--dry-run", L"--log"}},
         {L"download", {L"--device", L"--object", L"--output", L"--log"}},
         {L"send-cescript", {L"--device", L"--parent", L"--exe", L"--script", L"--name", L"--dry-run", L"--verify", L"--log"}},
         {L"send", {L"--device", L"--parent", L"--file", L"--name", L"--format", L"--log", L"--dry-run", L"--verify"}}
@@ -230,6 +232,25 @@ struct Device {
         }
         return result;
     }
+    // Property query that reports "not present" instead of throwing, for handle probing.
+    bool tryObject(const std::wstring& id, Object& result) {
+        result = Object{};
+        auto keys = create<IPortableDeviceKeyCollection>(CLSID_PortableDeviceKeyCollection);
+        for (const auto& k : {WPD_OBJECT_ID,WPD_OBJECT_PARENT_ID,WPD_OBJECT_NAME,WPD_OBJECT_ORIGINAL_FILE_NAME,WPD_OBJECT_CONTENT_TYPE,WPD_OBJECT_FORMAT,WPD_OBJECT_SIZE}) {
+            if (FAILED(keys->Add(k))) return false;
+        }
+        ComPtr<IPortableDeviceValues> values;
+        if (FAILED(properties->GetValues(id.c_str(), keys.Get(), &values)) || !values) return false;
+        result.id = stringvalue(values.Get(), WPD_OBJECT_ID);
+        if (result.id.empty()) return false;
+        result.parent = stringvalue(values.Get(), WPD_OBJECT_PARENT_ID);
+        result.name = stringvalue(values.Get(), WPD_OBJECT_NAME);
+        result.original = stringvalue(values.Get(), WPD_OBJECT_ORIGINAL_FILE_NAME);
+        values->GetGuidValue(WPD_OBJECT_CONTENT_TYPE, &result.type);
+        values->GetGuidValue(WPD_OBJECT_FORMAT, &result.format);
+        result.hasSize = SUCCEEDED(values->GetUnsignedLargeIntegerValue(WPD_OBJECT_SIZE, &result.size));
+        return true;
+    }
 };
 std::string objectjson(const Object& o) {
     return "{\"id\":"+q(o.id)+",\"parent\":"+q(o.parent)+",\"name\":"+q(o.name)+",\"filename\":"+q(o.original)+",\"content_type\":"+q(guidtext(o.type))+",\"format\":"+q(guidtext(o.format))+",\"size\":"+(o.hasSize?std::to_string(o.size):"null")+"}";
@@ -245,6 +266,107 @@ std::string objecthuman(const Object& o, bool detail = false) {
     if (o.hasSize) result += "\n  サイズ: "+std::to_string(o.size)+" バイト";
     if (detail) result += "\n  親ID: "+display(o.parent)+"\n  形式: "+utf8(guidtext(o.format))+"\n  コンテンツ種別: "+utf8(guidtext(o.type));
     return result;
+}
+unsigned long long parseNumber(const std::wstring& text, const wchar_t* option) {
+    if (text.empty()) throw Failure("Missing value for " + utf8(option), E_INVALIDARG);
+    size_t end{}; unsigned long long value{};
+    try { value = std::stoull(text, &end, (text.rfind(L"0x",0) == 0 || text.rfind(L"0X",0) == 0) ? 16 : 10); }
+    catch (...) { throw Failure("Invalid number for " + utf8(option) + ": " + utf8(text), E_INVALIDARG); }
+    if (end != text.size()) throw Failure("Invalid number for " + utf8(option) + ": " + utf8(text), E_INVALIDARG);
+    return value;
+}
+std::string hexText(unsigned long long value) {
+    std::ostringstream s; s << std::hex << std::uppercase << value; return s.str();
+}
+// The WPD MTP driver names objects "o<handle in hex>"; probing those IDs asks the
+// device about handles that its own enumeration does not return.
+std::wstring handleId(unsigned long long value) { wchar_t buffer[32]{}; swprintf_s(buffer, L"o%llX", value); return buffer; }
+struct HandleRange { unsigned long long from{}, to{}; };
+HandleRange handleRange(const Args& a) {
+    HandleRange range;
+    std::wstring prefix = a.get(L"--prefix");
+    if (!prefix.empty()) {
+        range.from = parseNumber(prefix, L"--prefix");
+        unsigned long long count = a.get(L"--count").empty() ? 256ull : parseNumber(a.get(L"--count"), L"--count");
+        if (!count) throw Failure("--count must be at least 1", E_INVALIDARG);
+        range.to = range.from + count - 1;
+    } else {
+        std::wstring from = a.get(L"--from"), to = a.get(L"--to");
+        if (from.empty()) throw Failure("Option --from or --prefix is required", E_INVALIDARG);
+        if (!a.get(L"--count").empty()) throw Failure("Option --count requires --prefix", E_INVALIDARG);
+        range.from = parseNumber(from, L"--from");
+        range.to = to.empty() ? range.from : parseNumber(to, L"--to");
+    }
+    if (range.from > range.to || range.to > 0xffffffffull)
+        throw Failure("Handle range must satisfy 0 <= from <= to <= 0xFFFFFFFF", E_INVALIDARG);
+    return range;
+}
+void scanHandles(const Args& a, Device* device) {
+    HandleRange range = handleRange(a); std::wstring filter = a.get(L"--name");
+    if (!device) {
+        emit("{\"event\":\"plan\",\"dry_run\":true,\"from\":"+std::to_string(range.from)+",\"to\":"+std::to_string(range.to)+",\"name_filter\":"+q(filter)+"}",
+             "走査予定（ドライラン・端末に接続しません）\n  ID: o"+hexText(range.from)+" .. o"+hexText(range.to)+
+             "\n  件数: "+std::to_string(range.to-range.from+1)+"\n  名前の絞り込み: "+(filter.empty()?"なし":display(filter)));
+        return;
+    }
+    unsigned long long scanned = 0, found = 0, empty = 0;
+    const unsigned long long total = range.to - range.from + 1;
+    for (unsigned long long handle = range.from; handle <= range.to; ++handle) {
+        cancellation();
+        ++scanned;
+        Object object;
+        if (device->tryObject(handleId(handle), object)) {
+            std::wstring name = object.original.empty() ? object.name : object.original;
+            // The device also answers for handles it cannot describe; report those briefly.
+            if (name.empty() && object.parent.empty()) {
+                ++empty;
+                if (filter.empty()) emit("{\"event\":\"empty\",\"id\":"+q(object.id)+"}", "空の応答: "+display(object.id));
+                continue;
+            }
+            ++found;
+            if (filter.empty() || name.find(filter) != std::wstring::npos)
+                emit("{\"event\":\"object\",\"object\":"+objectjson(object)+"}", objecthuman(object,true));
+        }
+        if ((scanned % 512) == 0) std::cerr << "scanned " << scanned << "/" << total << ", hits " << found << std::endl;
+    }
+    emit("{\"event\":\"scan\",\"from\":"+std::to_string(range.from)+",\"to\":"+std::to_string(range.to)+
+         ",\"scanned\":"+std::to_string(scanned)+",\"found\":"+std::to_string(found)+",\"empty\":"+std::to_string(empty)+"}",
+         "走査完了: "+std::to_string(scanned)+" 件を確認、"+std::to_string(found)+" 件が有効、"+std::to_string(empty)+" 件は空の応答");
+}
+struct TreeState { unsigned long long listed{}, limit{}; std::wstring filter; };
+void treeWalk(Device& device, const std::wstring& parent, const std::wstring& prefix, int depth, TreeState& state) {
+    std::vector<Object> children;
+    try { children = device.children(parent); } catch (const Failure&) { return; }
+    for (const Object& child : children) {
+        cancellation();
+        if (++state.listed > state.limit) throw Failure("Entry limit reached; raise --limit", HRESULT_FROM_WIN32(ERROR_MORE_DATA));
+        std::wstring name = child.original.empty() ? child.name : child.original;
+        std::wstring path = prefix.empty() ? name : prefix + L"\\" + name;
+        bool folder = child.type == WPD_CONTENT_TYPE_FOLDER;
+        if (state.filter.empty() || path.find(state.filter) != std::wstring::npos)
+            emit("{\"event\":\"entry\",\"path\":"+q(path)+",\"folder\":"+(folder?"true":"false")+",\"object\":"+objectjson(child)+"}",
+                 std::string(folder?"[D] ":"[F] ")+display(path)+(child.hasSize?"  "+std::to_string(child.size)+" バイト":"")+"  ("+display(child.id)+")");
+        if (folder && depth > 1) treeWalk(device, child.id, path, depth-1, state);
+    }
+}
+void treeObjects(const Args& a, Device* device) {
+    std::wstring parent = a.get(L"--parent", L"DEVICE");
+    int depth = (int)parseNumber(a.get(L"--depth", L"3"), L"--depth");
+    if (depth < 1 || depth > 32) throw Failure("--depth must be 1..32", E_INVALIDARG);
+    unsigned long long limit = parseNumber(a.get(L"--limit", L"2000"), L"--limit");
+    if (!limit) throw Failure("--limit must be at least 1", E_INVALIDARG);
+    std::wstring filter = a.get(L"--name");
+    if (!device) {
+        emit("{\"event\":\"plan\",\"dry_run\":true,\"parent\":"+q(parent)+",\"depth\":"+std::to_string(depth)+",\"limit\":"+std::to_string(limit)+"}",
+             "一覧予定（ドライラン・端末に接続しません）\n  親ID: "+display(parent)+"\n  深さ: "+std::to_string(depth)+
+             "\n  上限: "+std::to_string(limit)+"\n  名前の絞り込み: "+(filter.empty()?"なし":display(filter)));
+        return;
+    }
+    Object root = device->object(parent);
+    TreeState state; state.limit = limit; state.filter = filter;
+    treeWalk(*device, parent, root.original.empty() ? root.name : root.original, depth, state);
+    emit("{\"event\":\"tree\",\"parent\":"+q(parent)+",\"entries\":"+std::to_string(state.listed)+"}",
+         "一覧完了: "+std::to_string(state.listed)+" 件");
 }
 DWORD bufferSize(DWORD n) { return n ? std::clamp(n, (DWORD)4096, (DWORD)(1024*1024)) : 65536; }
 void writeAll(IStream* stream, const BYTE* buffer, ULONG count) {
@@ -381,10 +503,16 @@ void help() {
         "  mtp-send devices [--log FILE]\n"
         "  mtp-send ls --device INDEX|PNP_ID [--parent OBJECT_ID] [--log FILE]\n"
         "  mtp-send inspect --device INDEX|PNP_ID --object OBJECT_ID [--log FILE]\n"
+        "  mtp-send scan --device INDEX|PNP_ID (--from HEX [--to HEX] | --prefix HEX [--count N])\n"
+        "      [--name SUBSTRING] [--dry-run] [--log FILE]\n"
+        "  mtp-send tree --device INDEX|PNP_ID [--parent OBJECT_ID] [--depth N] [--limit N]\n"
+        "      [--name SUBSTRING] [--dry-run] [--log FILE]\n"
         "  mtp-send send --device INDEX|PNP_ID --parent OBJECT_ID --file FILE\n"
         "      [--name NAME] [--format generic|firmware|0xNNNN|{GUID}]\n"
         "      [--dry-run] [--verify] [--log FILE]\n"
         "  mtp-send download --device INDEX|PNP_ID --object OBJECT_ID --output FILE\n\n"
+        "scan: 端末が公開しないオブジェクトIDも含めて問い合わせる\n"
+        "tree: 子オブジェクトを深さ優先でたどる\n"
         "  mtp-send send-cescript --device INDEX|PNP_ID --parent OBJECT_ID\n"
         "      --exe FILE --script FILE [--name EXE_NAME] [--dry-run] [--verify] [--log FILE]\n"
         "      ※T専用: EXE→CEScriptを同じセッションで送り、0x9204を発行します。\n"
@@ -426,6 +554,11 @@ int wmain(int argc, wchar_t** argv) {
         if (a.command == L"download") { download(a); return 0; }
         if (a.command != L"devices") a.required(L"--device");
         if (a.command == L"inspect") a.required(L"--object");
+        if (a.dry && (a.command == L"scan" || a.command == L"tree")) {
+            // A dry run must not enumerate or open a device session.
+            if (a.command == L"scan") scanHandles(a, nullptr); else treeObjects(a, nullptr);
+            return 0;
+        }
         Apartment apartment;
         if (a.command == L"devices") {
             auto all = devices(); std::string json = "{\"event\":\"devices\",\"devices\":[";
@@ -439,6 +572,8 @@ int wmain(int argc, wchar_t** argv) {
             auto object = device.object(a.required(L"--object"));
             emit("{\"event\":\"object\",\"object\":"+objectjson(object)+"}",objecthuman(object,true));
         }
+        else if (a.command == L"scan") scanHandles(a, &device);
+        else if (a.command == L"tree") treeObjects(a, &device);
         else {
             auto parent = a.get(L"--parent",L"DEVICE"); device.object(parent); auto children = device.children(parent);
             std::string json = "{\"event\":\"objects\",\"device\":"+q(id)+",\"parent\":"+q(parent)+",\"objects\":[";
