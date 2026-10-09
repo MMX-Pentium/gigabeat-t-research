@@ -30,4 +30,4 @@ MtpExportはordinalによる推測呼出しをせず、名前exportと既知IID 
 
 詳細: [起動条件](startup.md)、[オブジェクト登録・削除・ABI](objects.md)、[診断アプリ](../../tools/ce-compat/README.md)。実機のNK.binが取得できれば、そのROMを使った差分解析へ進める。
 
-提供物: [MtpExportの手順書](../../tools/ce-mtp-export/README.md)。MtpExportの実ARM PEテストは60件、CompatInfoは6件合格。実機のCOM・DB・USB・Windowsでの一覧・ダウンロードは未確認。コピー・登録・起動イベントの模擬APIを用いた検証であり、実機公開成功の証明ではない。
+提供物: [MtpExportの手順書](../../tools/ce-mtp-export/README.md)。MtpExportの実ARM PEテストは64件、CompatInfoは6件合格。実機のCOM・DB・USB・Windowsでの一覧・ダウンロードは未確認。コピー・登録・起動イベントの模擬APIを用いた検証であり、実機公開成功の証明ではない。

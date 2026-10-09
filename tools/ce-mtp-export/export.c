@@ -15,7 +15,7 @@ static CREATE_LIB createLib;static FIND_ITEM findItem;static ADJUST_ITEM adjustI
 static CO_INIT coInit;static CO_DONE coDone;static FREE_SPACE freeSpace;
 static HANDLE helper,ole;static void *lib,*nativeLib;static WCHAR snapshot[260];
 static volatile DWORD mode,running,completed,copied,skipped,failed,lastError,stage,bytesCopied;
-static DWORD selected;static int stopping;
+static DWORD selected;static int stopping;static BOOL budgetStop;
 static const WCHAR * volatile lastApi=L"Not started";
 static const WCHAR cls[]=L"GigabeatMtpExport";
 static unsigned len(const WCHAR *s){unsigned n=0;while(s[n])++n;return n;}
@@ -47,21 +47,23 @@ static BOOL registerItem(DWORD type,const WCHAR *path,const WCHAR *name,DWORD pa
     return 1;
 }
 static BOOL enough(DWORD size){U64 avail={0},total={0},unused={0};
-    if(bytesCopied>0x20000000UL||size>0x20000000UL-bytesCopied){++skipped;lastError=223;return 0;}
+    if(bytesCopied>0x20000000UL||size>0x20000000UL-bytesCopied){budgetStop=1;++skipped;lastError=223;return 0;}
     if(!freeSpace(L"\\Hard Disk2",&avail,&total,&unused)){fail(GetLastError());return 0;}
-    if(!avail.hi&&(avail.lo<0x01000000UL||size>avail.lo-0x01000000UL)){++skipped;lastError=112;return 0;}return 1;
+    if(!avail.hi&&(avail.lo<0x01000000UL||size>avail.lo-0x01000000UL)){budgetStop=1;++skipped;lastError=112;return 0;}return 1;
 }
 static void exportFile(const WCHAR *src,const WCHAR *dst,const WCHAR *name,DWORD parent,DWORD high,DWORD low){DWORD id;
-    if(cancelled())return;if(high||!enough(low)){if(high)++skipped;update();return;}
+    if(budgetStop||cancelled())return;if(high||!enough(low)){if(high)++skipped;update();return;}
+    /* Reserve the whole attempt: a failed CopyFile may leave partial output. */
+    bytesCopied+=low;
     if(!CopyFileW(src,dst,1)){fail(GetLastError());return;}
-    bytesCopied+=low;if(registerItem(0x0b,dst,name,parent,&id))++copied;update();
+    if(registerItem(0x0b,dst,name,parent,&id))++copied;update();
 }
 static BOOL nextFile(HANDLE f,CE_FIND_DATA *fd,DWORD *error){BOOL ok=FindNextFileW(f,fd);if(!ok)*error=GetLastError();return ok;}
 static void walk(const WCHAR *src,const WCHAR *dst,DWORD parent,unsigned depth){
     WCHAR pattern[260],from[260],to[260];CE_FIND_DATA fd;HANDLE f;DWORD id,endError=18;
-    if(depth>=32||cancelled()){++skipped;return;}if(!join(pattern,src,L"*")){++skipped;return;}
+    if(budgetStop||depth>=32||cancelled()){++skipped;return;}if(!join(pattern,src,L"*")){++skipped;return;}
     f=FindFirstFileW(pattern,&fd);if(f==INVALID_HANDLE_VALUE){fail(GetLastError());return;}
-    do{if(cancelled())break;if(equal(fd.cFileName,L".")||equal(fd.cFileName,L".."))continue;
+    do{if(budgetStop||cancelled())break;if(equal(fd.cFileName,L".")||equal(fd.cFileName,L".."))continue;
         if(!join(from,src,fd.cFileName)||!join(to,dst,fd.cFileName)){++skipped;continue;}
         /* All snapshot trees are excluded: prevents copying our own growing output. */
         if(equal(src,L"\\Hard Disk2")&&exportPrefix(fd.cFileName)){++skipped;continue;}
@@ -72,6 +74,7 @@ static void walk(const WCHAR *src,const WCHAR *dst,DWORD parent,unsigned depth){
     if(!cancelled()&&endError!=18)fail(endError);FindClose(f);
 }
 static void exportRoot(const WCHAR *root,const WCHAR *name,DWORD parent,BOOL nkOnly){WCHAR dst[260],path[260];DWORD id;CE_FIND_DATA fd;HANDLE f;
+    if(budgetStop||cancelled())return;
     if(!join(dst,snapshot,name)){fail(206);return;}if(!CreateDirectoryW(dst,NULL)){fail(GetLastError());return;}
     if(!registerItem(8,dst,name,parent,&id))return;
     if(!nkOnly){walk(root,dst,id,0);return;}

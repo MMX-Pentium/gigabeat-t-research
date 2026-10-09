@@ -179,6 +179,16 @@ def tests(base):
     def copy_failure(m):
         m.copy_fail.add('\\Hard Disk\\nk.bin');m.call('run');assert m.get('failed')==1 and m.get('copied')==0 and not m.has('EventModify')
     check('Failed file copy never registers or signals completion',copy_failure)
+    def failed_budget(m):
+        m.fs['\\Hard Disk\\nk.bin']=0x20000000;m.copy_fail.add('\\Hard Disk\\nk.bin');m.write('mode',3);m.call('run')
+        assert len(m.has('CopyFileW'))==1 and m.get('bytesCopied')==0x20000000 and m.get('budgetStop')==1
+        assert not any(c[0]=='CreateDirectoryW' and c[1].endswith('\\Hard Disk2') for c in m.calls)
+    check('Failed copy consumes full attempt budget and stops later volume',failed_budget)
+    def stopped_tree(m):
+        m.fs['\\Hard Disk\\nk.bin']=0x20000001;m.write('mode',1);m.call('run')
+        assert m.get('budgetStop')==1 and not m.has('CopyFileW')
+        assert not any(c[0]=='CreateDirectoryW' and c[1].endswith('\\folder') for c in m.calls)
+    check('Capacity rejection stops subsequent directory creation',stopped_tree)
     def big(m):
         m.fs['\\Hard Disk\\nk.bin']=1<<32;m.call('run');assert not m.has('CopyFileW') and not m.has('EventModify') and m.get('skipped')==1
     check('4 GiB file skipped before copy',big)
