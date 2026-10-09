@@ -177,5 +177,3 @@ if __name__=='__main__':
  report={'scope':'Actual ARM PE; simulated CE/ROM API calls only. Physical AP authentication, DHCP, concurrency and ROM API behavior remain unverified. No device access.','sha256':hashlib.sha256((HERE/'generated/WiFiConnect.exe').read_bytes()).hexdigest(),'runs':[]}
  for base in (0x10000,0x210000):report['runs'].append({'image_base':hex(base),'cases':tests(base)})
  report['passed']=sum(len(x['cases']) for x in report['runs']);(HERE/'generated/connect-emulation-report.json').write_text(json.dumps(report,indent=2)+'\n');print(json.dumps(report,indent=2))
-
-
