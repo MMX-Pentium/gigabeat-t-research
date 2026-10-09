@@ -10,7 +10,7 @@ HERE=Path(__file__).resolve().parent
 REGS=[UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3]
 STOP,STUB,STACK,DATA=0x700000,0x710000,0x800000,0x900000
 A,B=DATA,DATA+0x100
-EXPORTS=['CoInitializeEx','CoUninitialize','PmcCreateMediaLibrary','FindOrCreateItem','AdjustItemForMtp','GetDiskFreeSpaceExW']
+EXPORTS=['CoInitializeEx','CoUninitialize','PmcCreateMediaLibrary','FindOrCreateItem','AdjustItemForMtp','GetDiskFreeSpaceExW','CeEnumDBVolumes']
 
 class Machine:
     def __init__(self,base):
@@ -23,17 +23,25 @@ class Machine:
         self.apis={};self.dynamic={}
         for i,imp in enumerate(pe.DIRECTORY_ENTRY_IMPORT[0].imports):
             addr=STUB+4*i;self.apis[addr]=names[imp.ordinal];self.put(imp.address,addr)
-        for i,name in enumerate(EXPORTS+['QI','Release','SetProperty','Relate']):
+        for i,name in enumerate(EXPORTS+['QI','Release','SetProperty','Relate','DBInitialize','DBClose']):
             addr=STUB+0x1000+i*4;self.dynamic[name]=addr;self.apis[addr]=name
         for obj in [A,B]:
             table=obj+0x400;self.put(obj,table)
-            for offset,name in [(0,'QI'),(8,'Release'),(0x38,'SetProperty'),(0x4c,'Relate')]:self.put(table+offset,self.dynamic[name])
+            for offset,name in [(0,'QI'),(8,'Release'),(0xc,'DBInitialize'),(0x10,'DBClose'),(0x38,'SetProperty'),(0x4c,'Relate')]:self.put(table+offset,self.dynamic[name])
         self.calls=[];self.error=0;self.missing=set();self.qi_ok=True;self.lib_ok=True;self.absent_helper=False
         self.stop=False;self.available=0x70000000;self.enum={};self.next_handle=100;self.item=500
         self.find_result=1;self.adjust_result=0;self.copy_fail=set();self.dir_fail=set();self.signal_fail=False;self.com_fail=False;self.com_result=0;self.lookup_error=127;self.cancel_after_copy=False;self.root_relate_fail=False;self.property_fail=0;self.property_fail_name=None;self.parents={}
         self.fs={'\\Hard Disk':None,'\\Hard Disk\\nk.bin':12,'\\Hard Disk\\folder':None,'\\Hard Disk\\folder\\a.txt':3,
                  '\\Hard Disk2':None,'\\Hard Disk2\\normal.bin':9,'\\Hard Disk2\\MtpExport-old':None,
                  '\\Hard Disk2\\MtpExport-old\\secret.bin':99}
+        self.dbpath='\\Hard Disk2\\MediaLibrary.edb';self.fs[self.dbpath]=32
+        self.content={self.dbpath:bytes(range(32))};self.handles={};self.lock=False;self.dbopen=False
+        self.registry={'MediaLibrary':'{f1061ec9-aa03-4350-b0b3-020218d700c4}','MediaRoot':'\\Hard Disk2'}
+        self.regtype=1;self.enum_error=259;self.mounted=False;self.enum_forever=False;self.mutex_wait=0
+        self.io_failure=None;self.corrupt=False;self.extra_eof=False;self.close_failure=False;self.init_result=0;self.init_deletes=False;self.db_close_result=0;self.restore_fail=False;self.cancel_backup=False
+        self.short_read=False;self.short_write=False;self.reopen_fail=False;self.rewind_fail=False;self.fail_source_open=False
+        self.rename_fail=False;self.recovery_corrupt=False;self.init_changes=False
+        self.restore_rename_fail=False;self.restore_flush_fail=False;self.restore_close_fail=False;self.mount_path=None;self.mounted_after=0
         self.write('window',9);self.write('stopEvent',22);self.uc.hook_add(UC_HOOK_CODE,self.hook)
     def address(self,n):return self.syms[n][0]+self.base-BASE
     def put(self,p,v):self.uc.mem_write(p,struct.pack('<I',v&0xffffffff))
@@ -73,6 +81,7 @@ class Machine:
             self.calls.append((n,A));self.put(a[2],B if self.qi_ok else 0);r=0 if self.qi_ok else 0x80004002
         elif n=='Release':assert a[0] in [A,B];self.calls.append((n,a[0]))
         elif n=='FindOrCreateItem':
+            assert self.dbopen and self.lock,'DB item creation before guarded init'
             assert a[0]==A;assert a[2]==1;path=self.string(a[3]);assert a[4]==len((path+'\0').encode('utf-16le'))
             assert path.startswith('\\Hard Disk2\\MtpExport-'),path
             self.item+=1;self.put(a[5],self.item);self.calls.append((n,a[0],a[1],path,self.item));r=self.find_result
@@ -103,14 +112,95 @@ class Machine:
             else:r=0;self.error=18
         elif n=='FindClose':self.calls.append((n,a[0]))
         elif n=='CopyFileW':
-            src,dst=self.string(a[0]),self.string(a[1]);assert not src.startswith('\\Hard Disk2\\MtpExport-');assert dst.startswith('\\Hard Disk2\\MtpExport-') and src!=dst and a[2]==1
-            self.calls.append((n,src,dst))
-            if src in self.copy_fail:r=0;self.error=5
-            else:assert dst not in self.fs;self.fs[dst]=self.fs[src];self.error=0;self.stop=self.cancel_after_copy
-        elif n=='WaitForSingleObject':self.calls.append((n,a[0],a[1]));r=0 if self.stop or a[0]==33 else 258
+            src,dst=self.string(a[0]),self.string(a[1]);assert src!=dst and a[2]==1
+            if dst==self.dbpath+'.restore.partial':
+                assert src.endswith('\\MediaLibrary.before.edb') and self.get('backupVerified')==1 and dst not in self.fs and self.dbpath not in self.fs and self.lock and not self.handles
+                self.calls.append(('RecoveryCopy',src,dst));r=0 if self.restore_fail else 1
+                if r:self.fs[dst]=self.fs[src];self.content[dst]=self.content[src]
+                if r and self.recovery_corrupt:self.content[dst]=b'X'+self.content[dst][1:]
+                self.error=5 if not r else 0
+            else:
+                assert not src.startswith('\\Hard Disk2\\MtpExport-') and dst.startswith('\\Hard Disk2\\MtpExport-') and src!=self.dbpath
+                self.calls.append((n,src,dst))
+                if src in self.copy_fail:r=0;self.error=5
+                else:assert dst not in self.fs;self.fs[dst]=self.fs[src];self.error=0;self.stop=self.cancel_after_copy
+        elif n=='WaitForSingleObject':
+            self.calls.append((n,a[0],a[1]));r=self.mutex_wait if a[0]==88 else 0 if self.stop or a[0]==33 else 258
+            if a[0]==88 and r in [0,0x80]:self.lock=True
+        elif n=='CreateMutexW':assert self.string(a[2])=='PMC/MediaLibraryInit';self.calls.append((n,));r=88
+        elif n=='ReleaseMutex':assert self.lock;self.calls.append((n,));self.lock=False
+        elif n=='RegOpenKeyExW':
+            assert self.lock;self.calls.append((n,self.string(a[1])));self.put(a[4],99);r=0
+        elif n=='RegQueryValueExW':
+            key=self.string(a[1]);self.calls.append((n,key));s=self.registry.get(key)
+            if s is None:r=2
+            else:
+                raw=(s+'\0').encode('utf-16le');assert len(raw)<=struct.unpack('<I',uc.mem_read(a[5],4))[0];uc.mem_write(a[4],raw);self.put(a[3],self.regtype);self.put(a[5],len(raw));r=0
+        elif n=='RegCloseKey':r=0
+        elif n=='CeEnumDBVolumes':
+            guid=bytes(uc.mem_read(a[0],16));assert a[2]==260
+            if guid==struct.pack('<4I',255,0,0,0):
+                self.calls.append((n,'start'))
+            if self.mounted or self.enum_forever or self.mount_path or (self.mounted_after and len(self.has(n))>=self.mounted_after):
+                s=self.mount_path or (self.dbpath if self.mounted or self.mounted_after else '\\Other.edb');uc.mem_write(a[1],(s+'\0').encode('utf-16le'));self.put(a[0],1)
+            else:r=0;self.error=self.enum_error
+        elif n=='CreateFileW':
+            p=self.string(a[0]);assert a[2]==0 and a[5]==0x80
+            if p==self.dbpath:assert a[1]==0x80000000 and a[4]==3 and self.lock and not self.dbopen
+            elif p==self.dbpath+'.restore.partial':assert self.lock and a[4]==3
+            else:assert (p.endswith('\\MediaLibrary.before.edb') or p.endswith('\\MediaLibrary.before.edb.partial')) and p.startswith('\\Hard Disk2\\MtpExport-')
+            self.calls.append((n,p,a[1],a[4]))
+            if self.fail_source_open and p==self.dbpath:r=0xffffffff;self.error=32
+            elif self.reopen_fail and p!=self.dbpath and a[4]==3:r=0xffffffff;self.error=5
+            elif (a[4]==3 and p not in self.fs) or (a[4]==1 and p in self.fs):r=0xffffffff;self.error=2
+            else:
+                if a[4]==1:self.fs[p]=0;self.content[p]=b''
+                self.next_handle+=1;r=self.next_handle;self.handles[r]=[p,0,a[1]]
+        elif n=='GetFileSize':
+            self.put(a[1],self.fs[self.handles[a[0]][0]]>>32);r=self.fs[self.handles[a[0]][0]]&0xffffffff
+        elif n in ['ReadFile','WriteFile']:
+            p,pos,access=self.handles[a[0]];assert self.lock
+            self.calls.append((n,p,a[2]))
+            if self.io_failure==n:r=0;self.error=5
+            elif n=='ReadFile':
+                raw=self.content[p][pos:pos+a[2]]
+                if self.short_read and raw:raw=raw[:-1]
+                if self.corrupt and p!=self.dbpath and raw:raw=bytes([raw[0]^1])+raw[1:]
+                if self.extra_eof and not raw:raw=b'x'
+                uc.mem_write(a[1],raw);self.put(a[3],len(raw));self.handles[a[0]][1]+=len(raw)
+            else:
+                assert access==0x40000000 and p!=self.dbpath
+                raw=bytes(uc.mem_read(a[1],a[2]));raw=raw[:-1] if self.short_write and raw else raw
+                self.content[p]+=raw;self.fs[p]+=len(raw);self.put(a[3],len(raw));self.handles[a[0]][1]+=len(raw)
+                if self.cancel_backup:self.stop=True
+        elif n=='FlushFileBuffers':
+            self.calls.append((n,));r=0 if self.io_failure==n or (self.restore_flush_fail and self.handles[a[0]][0].endswith('.restore.partial')) else 1;self.error=5 if not r else self.error
+        elif n=='SetFilePointer':assert a[1:4]==[0,0,0];self.handles[a[0]][1]=0;r=0xffffffff if self.rewind_fail else 0
+        elif n=='CloseHandle':
+            self.calls.append((n,a[0]));f=self.handles.pop(a[0],None)
+            if f and (self.close_failure or (self.restore_close_fail and f[0].endswith('.restore.partial'))):r=0;self.error=5
+        elif n=='GetFileAttributesW':
+            p=self.string(a[0]);r=0x80 if p in self.fs else 0xffffffff;self.error=2 if r==0xffffffff else 0
+        elif n=='DBInitialize':
+            assert a[0]==B and self.lock and not self.handles and self.get('backupVerified')==1
+            assert self.content[self.string(self.address('backupPath'))]==self.content[self.dbpath]
+            self.calls.append((n,));r=self.init_result;self.dbopen=r<0x80000000
+            if self.init_deletes:del self.fs[self.dbpath]
+            if self.init_changes:self.content[self.dbpath]=b'X'+self.content[self.dbpath][1:]
+        elif n=='DBClose':assert a[0]==B and self.dbopen and self.lock;self.calls.append((n,));self.dbopen=False;r=self.db_close_result
+        elif n=='MoveFileW':
+            src,dst=self.string(a[0]),self.string(a[1]);assert not self.handles and self.lock
+            if dst==self.dbpath:
+                assert src==self.dbpath+'.restore.partial' and self.get('backupVerified')==1 and dst not in self.fs
+            else:assert src==dst+'.partial' and dst.endswith('\\MediaLibrary.before.edb') and dst.startswith('\\Hard Disk2\\MtpExport-')
+            self.calls.append((n,src,dst));r=0 if self.rename_fail or (self.restore_rename_fail and dst==self.dbpath) else 1
+            if r:assert dst not in self.fs;self.fs[dst]=self.fs.pop(src);self.content[dst]=self.content.pop(src)
+            else:self.error=5
         elif n=='CreateEventW':
             title=self.string(a[3]);self.calls.append((n,title));r=66 if title=='PMC/Started' else 11 if title else 22
-        elif n=='EventModify':self.calls.append((n,a[0],a[1]));self.stop=True;r=0 if self.signal_fail else 1;self.error=5 if self.signal_fail else self.error
+        elif n=='EventModify':
+            if a[0]==66:assert not self.dbopen and not self.lock and not self.handles
+            self.calls.append((n,a[0],a[1]));self.stop=True;r=0 if self.signal_fail else 1;self.error=5 if self.signal_fail else self.error
         elif n=='GetTickCount':r=1000
         elif n=='GetModuleHandleW':r=77
         elif n=='CreateThread':self.calls.append((n,a[2]));r=33
@@ -119,7 +209,7 @@ class Machine:
         elif n=='GetSystemMetrics':r=240 if a[0]==0 else 320
         elif n=='CreateWindowExW':r=9
         elif n=='ExitThread':self.calls.append((n,a[0]));uc.emu_stop();return
-        elif n in ['DeleteFileW','MoveFileW','RemoveDirectoryW','WriteFile','CreateFileW']:raise AssertionError('Original mutation '+n)
+        elif n in ['DeleteFileW','RemoveDirectoryW']:raise AssertionError('Original mutation '+n)
         else:self.calls.append((n,*a[:4]))
         uc.reg_write(UC_ARM_REG_R0,r&0xffffffff);uc.reg_write(UC_ARM_REG_PC,uc.reg_read(UC_ARM_REG_LR))
     def call(self,n,*args):
@@ -218,7 +308,7 @@ def tests(base):
         m.copy_fail.add('\\Hard Disk\\nk.bin');m.call('run');assert m.get('failed')==1 and m.get('copied')==0 and not m.has('EventModify')
     check('Failed file copy never registers or signals completion',copy_failure)
     def failed_budget(m):
-        m.fs['\\Hard Disk\\nk.bin']=0x20000000;m.copy_fail.add('\\Hard Disk\\nk.bin');m.write('mode',3);m.call('run')
+        m.fs['\\Hard Disk\\nk.bin']=0x20000000-32;m.copy_fail.add('\\Hard Disk\\nk.bin');m.write('mode',3);m.call('run')
         assert len(m.has('CopyFileW'))==1 and m.get('bytesCopied')==0x20000000 and m.get('budgetStop')==1
         assert not any(c[0]=='CreateDirectoryW' and c[1].endswith('\\Hard Disk2') for c in m.calls)
     check('Failed copy consumes full attempt budget and stops later volume',failed_budget)
@@ -238,7 +328,7 @@ def tests(base):
     check('16 MiB reserve enforced before copy',space)
     def existing(m):
         m.find_result=0;m.call('run');assert not m.has('SetProperty') and not m.has('AdjustItemForMtp') and not m.has('EventModify')
-        assert m.string(m.get('lastApi'))=='DB existing item; skipped' and m.get('lastError')==183
+        assert m.get('lastError')==183 and m.has('DBClose')
     check('Existing record is never changed',existing)
     def collision(m):
         m.fs['\\Hard Disk2\\MtpExport-1000']=None;m.call('run');assert m.has('CreateDirectoryW')[1][1].endswith('MtpExport-1001') and m.get('completed')==1
@@ -269,6 +359,91 @@ def tests(base):
         m.write('worker',33);m.call('entry');assert ('WaitForSingleObject',33,0xffffffff) in m.has('WaitForSingleObject')
         calls=m.calls;wi=next(i for i,c in enumerate(calls) if c==('WaitForSingleObject',33,0xffffffff));cl=next(i for i,c in enumerate(calls) if c[0]=='CloseHandle' and c[1]==33);assert wi<cl
     check('UI exit joins worker before closing handle',join)
+    def guard_success(m):
+        m.call('run');assert m.get('backupVerified')==1 and m.get('bytesCopied')==44
+        assert m.content[m.string(m.address('backupPath'))]==bytes(range(32))
+        names=[c[0] for c in m.calls];assert names.index('FlushFileBuffers')<names.index('DBInitialize')<names.index('FindOrCreateItem')<names.index('DBClose')<names.index('ReleaseMutex')<names.index('EventModify')
+        assert len(m.has('CeEnumDBVolumes'))==3 and not m.handles and not m.lock
+    check('Exclusive verified DB backup precedes init; DB closes and mutex releases before USB',guard_success)
+    def multi_chunk(m):
+        original=bytes(i%251 for i in range(9001));m.fs[m.dbpath]=len(original);m.content[m.dbpath]=original;m.call('run')
+        assert m.content[m.string(m.address('backupPath'))]==original and m.get('bytesCopied')==9013 and m.get('completed')==1
+        assert len(m.has('WriteFile'))==3
+    check('Multi-chunk backup verifies exact bytes including final short chunk',multi_chunk)
+    for key in ['MediaLibrary','MediaRoot']:
+        def missing_reg(m,key=key):
+            del m.registry[key];m.call('run');assert not m.has('DBInitialize') and not m.has('CreateFileW') and not m.has('EventModify') and m.get('failed')==1
+        check('Missing registry value fails closed: '+key,missing_reg)
+    for key,value in [('MediaLibrary','{unknown}'),('MediaRoot','\\Windows')]:
+        def unknown_reg(m,key=key,value=value):
+            m.registry[key]=value;m.call('run');assert not m.has('DBInitialize') and not m.has('CreateFileW') and m.get('failureError')==50
+        check('Unknown DB contract rejected: '+key,unknown_reg)
+    def bad_reg(m):
+        m.regtype=3;m.call('run');assert m.get('failureError')==13 and not m.has('DBInitialize')
+    check('Non REG_SZ rejected before DB access',bad_reg)
+    def no_db(m):
+        del m.fs[m.dbpath];m.call('run');assert m.get('backupVerified')==0 and not m.has('DBInitialize') and not m.has('EventModify')
+    check('Missing original DB is not initialized or fabricated',no_db)
+    def mounted(m):
+        m.mounted=True;m.call('run');assert m.get('failureError')==32 and not m.has('CreateFileW') and not m.has('DBInitialize')
+    check('Mounted DB fails closed before exclusive source open',mounted)
+    def enum_error(m):
+        m.enum_error=5;m.call('run');assert m.get('failureError')==5 and not m.has('DBInitialize')
+    check('Volume enumeration error is not treated as unmounted',enum_error)
+    def enum_limit(m):
+        m.enum_forever=True;m.call('run');assert m.get('failureError')==31 and not m.has('DBInitialize')
+    check('Nonterminating volume list fails at bounded limit',enum_limit)
+    for status in [258,128]:
+        def mutex_status(m,status=status):
+            m.mutex_wait=status;m.call('run');assert not m.has('CreateFileW') and not m.has('DBInitialize') and not m.has('EventModify')
+            assert not m.lock
+        check('Busy/abandoned mutex cannot authorize DB init: '+str(status),mutex_status)
+    for api in ['ReadFile','WriteFile','FlushFileBuffers']:
+        def io_fail(m,api=api):
+            m.io_failure=api;m.call('run');assert m.get('backupVerified')==0 and not m.has('DBInitialize') and not m.handles and not m.has('EventModify')
+        check('Backup IO error prevents native init: '+api,io_fail)
+    for flag in ['corrupt','extra_eof','close_failure','cancel_backup','short_read','short_write','reopen_fail','rewind_fail','fail_source_open','rename_fail']:
+        def verify_fail(m,flag=flag):
+            setattr(m,flag,True);m.call('run');assert not m.has('DBInitialize') and m.get('backupVerified')==0 and not m.has('EventModify') and not m.handles
+        check('Backup verification/cancel prevents native init: '+flag,verify_fail)
+    def restore(m):
+        m.init_result=0x80004005;m.init_deletes=True;m.call('run');assert len(m.has('RecoveryCopy'))==1 and m.get('recoveryState')==4
+        assert m.content[m.dbpath]==bytes(range(32)) and not m.has('EventModify') and not m.has('DBClose')
+    check('Failed native init restores only missing original from verified copy',restore)
+    def preserve(m):
+        m.init_result=0x80004005;m.call('run');assert not m.has('RecoveryCopy') and m.get('recoveryState')==2 and m.content[m.dbpath]==bytes(range(32))
+    check('Failed init never overwrites surviving original DB',preserve)
+    def restore_fail(m):
+        m.init_result=0x80004005;m.init_deletes=True;m.restore_fail=True;m.call('run');assert m.get('recoveryState')==3 and m.get('recoveryError')==5 and not m.has('EventModify')
+    check('Recovery failure explicitly reported without USB signal',restore_fail)
+    def init_one(m):
+        m.init_result=1;m.call('run');assert m.has('DBClose') and not m.has('FindOrCreateItem') and not m.has('EventModify') and not m.has('RecoveryCopy')
+    check('Nonzero successful init is closed and stopped, never assumed ready',init_one)
+    def dbclose_fail(m):
+        m.db_close_result=0x80004005;m.call('run');assert len(m.has('DBClose'))==1 and not m.has('EventModify') and m.get('failed')==1
+    check('Native uninitialize failure prevents USB activation',dbclose_fail)
+    def late_dbfail(m):
+        m.property_fail=2;m.property_fail_name='a.txt';m.write('mode',3);m.call('run')
+        assert m.get('copied')==1 and m.get('databaseFailed')==1 and not m.has('EventModify')
+        assert not any(c[1]=='\\Hard Disk2\\normal.bin' for c in m.has('CopyFileW')) and m.has('DBClose')
+    check('DB update error after a successful file stops traversal and USB signal',late_dbfail)
+    def changed_original(m):
+        m.init_result=0x80004005;m.init_changes=True;m.call('run');assert m.get('recoveryState')==5 and not m.has('RecoveryCopy')
+        assert m.content[m.dbpath][0]==ord('X') and not m.has('EventModify')
+    check('Failed init changed surviving DB is reported, never overwritten',changed_original)
+    for flag in ['recovery_corrupt','restore_flush_fail','restore_close_fail','restore_rename_fail']:
+        def partial_recovery(m,flag=flag):
+            m.init_result=0x80004005;m.init_deletes=True;setattr(m,flag,True);m.call('run')
+            assert m.get('recoveryState')==3 and m.dbpath not in m.fs and not m.has('EventModify') and not m.handles
+        check('Recovery partial cannot replace original on failure: '+flag,partial_recovery)
+    for path in ['relative.edb','/Other.edb','\\Hard Disk2\\..\\Other.edb','\\Hard Disk2\\\\Other.edb']:
+        def bad_mount(m,path=path):
+            m.mount_path=path;m.call('run');assert not m.has('DBInitialize') and not m.has('CreateFileW') and m.get('failureError')==13
+        check('Malformed mounted volume path fails closed: '+path,bad_mount)
+    for round_number in [2,3]:
+        def mounted_later(m,round_number=round_number):
+            m.mounted_after=round_number;m.call('run');assert not m.has('DBInitialize') and not m.has('EventModify') and m.get('failureError')==32
+        check('DB mounted during backup/preinit check prevents init: '+str(round_number),mounted_later)
     return out
 
 if __name__=='__main__':

@@ -1,80 +1,92 @@
-# MtpExport：純正画面前のMTP開始・コピーの公開
+# MtpExport：DBを準備して純正画面前にMTPを開始する検証版
 
-MET802でNK.bin等を取得するための検証用CE/ARMアプリ。純正メディアDBへ新規MTPオブジェクトを登録し、純正USBドライバーが待つPMC/Startedイベントをsignalする。**実機未検証**。今回はアプリと診断ツールを作成し、端末には送信していない。
+MET802の実機報告 `DB FindOrCreateItem / 0x80004005` を受け、前版に抜けていた媒体DBの初期化を追加した。タイトルは **MtpExport - DB guard 1**。COM生成とDB初期化は別の処理で、純正の既知インターフェースを使ってDBを開き、コピーしたファイルを登録してからMTP待機イベントを通知する。
 
-元のパスをMTPへ直接登録すると、PCの削除操作が原本へ到達する経路がある。この版は専用snapshotへコピーしたものだけを公開する。原本の削除・移動・名前変更や、既存ライブラリオブジェクトの更新・削除は行わない。
+**この更新版の実機成功は未確認。** 入手済み米国ROMの解析と、模擬APIを使ったARM実行ファイルの検証に基づく。初期化漏れは実機のE_FAILと整合するが、唯一の原因とまでは確定していない。
 
-## 配置と起動
+## 配置・起動
 
-1. ZIPをPCで展開する。機器に接続しない送信計画確認は `powershell -ExecutionPolicy Bypass -File .\deploy.ps1 -DryRun`。
-2. 後日配置するときは、純正MTPが使える状態でUSB接続し、同じコマンドから`-DryRun`を外す。既定の機器番号0・親ID`s10001`が異なる場合は`-Device`と`-Parent`を指定する。MtpExport.exeとCompatInfo.exeだけをFirmware形式で配置し、CEScriptは変更しない。
-3. 既存のKeyFilerを開き、`\Hard Disk2\firmware\MtpExport.exe`を実行する。**CEScriptのappへ直接指定せず、ファイラーから起動する。** ファイラーを終了せずにMTPを試すので、純正画面の開始を保留したままにできる。
-4. 最初は既定の「nk.bin only」でOK。コピー・登録終了後、`PMC/Started signaled (candidate)`が出たらUSB接続したPCで機器を確認する。
-5. PCでMTPの`MtpExport-数字`フォルダーを探す。既定モードの取得先は`MtpExport-数字\Hard Disk\nk.bin`。
+1. ZIPを展開する。送信計画だけ確認する場合は `powershell -ExecutionPolicy Bypass -File .\deploy.ps1 -DryRun`。
+2. 純正MTPが使える状態でUSB接続し、同じコマンドから `-DryRun` を外す。既定は機器0、親ID `s10001`。異なる場合は `-Device` と `-Parent` を指定する。MtpExport.exeとCompatInfo.exeを配置し、CEScriptは変更しない。
+3. USB切断・再起動後、純正画面前のKeyFilerから `\Hard Disk2\firmware\MtpExport.exe` を開く。タイトルが **DB guard 1** であることを確認する。KeyFilerは終了せず、純正アプリや別のDB操作アプリを同時に起動しない。
+4. まず既定の「nk.bin only」でOK。DBバックアップ・照合・初期化・コピー・登録を行う。
+5. `PMC/Started signaled (candidate)` が出たらUSB接続したPCでMTP一覧を確認する。これはイベント通知成功の表示で、PCからの取得成功を保証しない。
+6. MTPの `MtpExport-数字\Hard Disk\nk.bin` を取得する。
 
-Firmware形式の配置はUSB切断後の再起動を引き起こす可能性がある。旧DiskDumpの物理コピーだけの版と異なり、このアプリはメディアDBのオブジェクト・表示名・親関係・MTP属性まで登録する。
-
-## PCから取得する例
+Firmware形式の送信はUSB切断後の再起動を起こし得る。CEScriptのappへ直接指定せず、ファイラーから起動する。
 
 ```powershell
 .\mtp-send.exe devices
 .\mtp-send.exe ls --device 0 --parent s10001
-# MtpExport-数字のIDを確認し、その子Hard DiskのIDを確認する
+# 公開フォルダーのID、子Hard DiskのID、nk.binのIDを順に確認
 .\mtp-send.exe ls --device 0 --parent '<MtpExportフォルダーID>'
 .\mtp-send.exe ls --device 0 --parent '<Hard DiskフォルダーID>'
 .\mtp-send.exe download --device 0 --object '<nk.binのID>' --output .\MET802-nk.bin
 ```
 
-IDは実機の一覧に出たものを使う。既存のPC保存先は上書きしない。機器が出ない場合やフォルダーが見えない場合、snapshotを作れたことだけではMTP成功と扱わない。画面のStage・Error・失敗API名を確認する。
+## DB初期化前の保護
 
-## キー・モード
+純正の媒体DB初期化には、**失敗時に既存DBを削除する経路**がある。次の条件がすべて揃った場合だけ呼び出す。
+
+- 名前exportと既知COM IIDに対応していること。
+- 実レジストリのPMC Plugins MediaLibraryが既知CLSID `{F1061EC9-AA03-4350-B0B3-020218D700C4}` と一致すること。
+- 同クラスのSettings MediaRootが `\Hard Disk` または `\Hard Disk2` の直下を指すこと。実DBはそこにある `MediaLibrary.edb`。別設定を推測で補わない。
+- `PMC/MediaLibraryInit` mutexを取得でき、EDBマウント列挙で対象DBが未マウントと確認できること。mutexが使用中・放棄状態、列挙API不足、列挙エラー、解釈できないパスなら停止する。
+- 既存DBを排他読取りで開けること。DBがない・ロック中・空・容量不足等なら停止する。
+- 新しいsnapshot内へ手動コピーしてflushし、元DBを排他保持したまま全バイトとEOFを照合できること。
+
+バックアップは `\Hard Disk2\MtpExport-数字\MediaLibrary.before.edb`。画面の `Backup: MtpExport-数字` と同じフォルダーで、KeyFilerから確認できる。**`.partial` は未確定コピーで、復旧元に使わない。** 照合とハンドル終了が成功した後だけ `.partial` から最終名へ変更する。バックアップ自体はMTPへ登録しない。
+
+mutexを保持して再度マウントを確認した後、一度だけ純正DB初期化を呼ぶ。戻り値0のときだけ登録へ進む。戻り値1（新規作成等）や失敗は停止する。DB登録失敗も以降の処理とMTP通知を停止し、半端な登録を増やさない。DB終了・アンマウントとmutex解放が成功した後にMTPイベントを通知する。
+
+バイト一致は、EDBの意味上の整合性・媒体上への永続化・MET802での復旧成功を実証するものではない。mutexを使わない別サービスや設定変更との競合は完全には排除できない。**媒体DBは純正初期化のLCID・flush処理と、新規公開項目の登録によって更新される。** nk.bin等の公開元ファイルの削除・移動・名前変更は行わない。
+
+## 初期化失敗時の表示と復元
+
+最初の失敗API・Error・Failed item IDを保持する。後続の復元結果は画面下部に別表示する。
+
+|表示|意味・対応|
+|---|---|
+|DB matches backup; stopped|残ったDBとバックアップが全バイト一致。初期化は失敗しており、公開はしない|
+|DB changed; backup kept|DBが残るがバックアップと異なる。自動上書きせず停止。バックアップを保持して手動復旧を検討する|
+|DB copied back; stopped|元DBが消失していたため、一時ファイルへコピー・flush・全バイト照合後、元パスへrenameした。EDBとしての復旧成功は未確認|
+|DB restore error: 0x…|復元または比較に失敗。最初の初期化Errorとは別のエラー。バックアップと途中ファイルを残す|
+|DB update failed; stopped|項目登録・属性設定等のDB操作が失敗し、処理を停止した|
+
+既存DBを自動上書きしない。復元用一時名 `MediaLibrary.edb.restore.partial` が既に存在する場合や、復元先が途中で作られた場合も停止する。成功してもバックアップを自動削除しない。初期化失敗後に既存DBが変化している、復元エラーが出た場合は、純正画面へ戻す前に結果を記録し、バックアップを保持する。復旧が必要なら、DBを使用していない状態で変更後DBを別名で保存してから照合済みバックアップを戻す必要があるが、実機での復旧手順は未実証。
+
+## 操作・Stage
 
 |キー|動作|
 |---|---|
-|上下|開始前に取得範囲を選択|
-|OK|選択した範囲をコピー・登録し、条件が揃えばMTP開始イベントを通知|
-|戻る|画面を隠す。処理とアプリは継続し、ファイラーへ戻る|
-|再生|処理停止を要求して終了。進行中のファイルコピー・API呼出しの完了を待つ|
-|同じEXEを再起動|既存画面を表示|
+|上下|開始前の取得範囲選択|
+|OK|一回だけ処理開始|
+|戻る|画面を隠し処理継続、ファイラーへ戻る|
+|再生|停止要求。進行中のコピー・DB操作・復元の完了を待って終了|
+|同じEXEを再起動|実行中の画面を表示|
 
-モードはNK.binのみ（既定）、Hard Disk配下、Hard Disk2配下、両方。取得範囲を変更して再実行する場合は一度終了する。各実行で新しいsnapshotフォルダーを作り、前のコピーを上書きしない。
+モードはnk.binのみ、Hard Disk、Hard Disk2、両方。Stage 1=DLL/COM、2=生成・IID確認、3=出力フォルダー・公開ルート登録、6=DB保護/バックアップ、7=DB初期化、4=コピー・登録、5=MTP開始通知。Stageは **1→2→3→6→7→3→4→5** と進む。
 
-Stage 1はDLL/COM準備、2はライブラリと既知IID確認、3はsnapshotルート、4はコピー・登録、5はPMC開始イベント。`Files copied/published`はコピーと登録が成功したファイル数、Skippedは対象外・上限等、Failuresはコピー・登録等の失敗数。ErrorはWin32エラーまたはHRESULTを16進表示する。Failuresがある場合は最初の失敗API・Error・Failed item IDを保持し、後続の成功や別の失敗で上書きしない。イベントの通知成功はUSB/WPD動作の成功を意味しない。
+Files copied/publishedは公開成功ファイル数で、DBバックアップは含めない。Failuresは失敗回数。Errorの下のAPI名と、下部のDB状態を併せて確認する。DB操作失敗なら公開成功ファイルが先にあっても通知しない。ファイルコピーのみの一部失敗では、公開成功ファイルが1つ以上あれば通知し得る。
 
-## 制限・残る変更
+## 取得範囲の制限
 
-- 元の両ボリュームの直接・ライブ共有ではない。列挙時サイズによるコピー試行の合計は512 MiBまで、Hard Disk2の空き容量を16 MiB残す。容量不足や上限に達した後は走査を停止するため、両ボリューム全体の取得を保証しない。
-- 4 GiB以上のファイル、260文字を超えるコピー先パス、深さ32以上、ロックされているファイル等は取得できない。Hard Disk2直下のMtpExport-*は過去分も除外し、出力自身を再コピーしない。
-- ファイルコピーは同期APIをワーカーで実行する。キー画面は応答するが、キャンセルは現在のコピー終了後になることがある。
-- 作成したコピーと新規ライブラリレコードは終了・再起動後も残る。自動削除しない。失敗・中断時には部分コピーや未公開のレコードが残ることもある。PCの削除が到達し得るURLはsnapshotに限定する。
-- PMC/Startedはグローバルイベント。純正起動準備より前の通知が他の処理に及ぼす影響は実機未確認。終了時にresetせず、既存USBドライバーのInit/Deinitも直接呼ばない。
-- 名前exportが不足する、ライブラリが開けない、既知IIDに未対応の場合は処理を停止する。実機と解析用米国ROMの差をordinalや固定アドレスで補わない。
-- 一部成功・一部失敗の場合、公開成功ファイルが1つ以上ありキャンセルされていなければイベントを通知する。Skipped/Failuresも必ず確認する。
+直接・常時のボリューム共有ではなくコピーを公開する。DBバックアップも含め、列挙サイズによるコピー試行の合計は512 MiBまで、Hard Disk2の空き容量を16 MiB残す。容量不足・上限後は走査を停止する。原本のサイズ変化、ディレクトリ・DBの管理領域、別プロセスの書込みは計算に含まれない。両ディスクの完全取得は保証しない。
 
-## Error 127の診断
+4 GiB以上、コピー先260文字超、深さ32以上、ロック中のファイル等は取得できない。Hard Disk2直下のMtpExport-*は過去分も除外する。初期化後の生のMediaLibrary.edbもコピー対象から除外し、初期化前の照合済みバックアップを別保持する。コピー・新規DB項目・失敗途中の項目は自動削除しない。再生によるキャンセルは進行中の同期APIの完了待ちになることがある。ワーカーのスタック予約は128 KiB。
 
-`CompatInfo.exe`をファイラーから実行する。OSバージョン、DLLロード失敗、WiFi/MTP関数のpresent/missingを一覧表示する。上下でスクロール、OK/Windowsで再照会、戻る/再生で終了する。前のWiFiConnectはDLLまたは関数の取得失敗を一律127としていたため、メジャーバージョン差だけで原因を確定できない。診断結果で不足箇所を区別できる。
+## Error127とCOM初期化
 
-## 検証
+CompatInfo.exeはOSバージョン・不足DLL/関数を表示する。上下でスクロール、OK/Windowsで再照会、戻る/再生で終了。照会したWLAN/MTP APIは呼ばないが、DLLロードの初期化は実行され得る。
 
-実ARM PEの40ケース×2ロードアドレス、計80件合格。スナップショットのみの公開、親ID0のルート登録、子の関係、既知IID不一致拒否、native/確認済みインターフェースの使い分け、容量・サイズ・中断・部分失敗、イベント通知条件、DLL解放前のjoinを確認。CompatInfoは6件合格。APIはスタブであり、実機のCOM/DB/USB・Windowsの一覧・ファイル取得は未確認。
+初版が非対応のCoInitializeを探していた不備は、CoInitializeEx(NULL, COINIT_MULTITHREADED=0)へ修正済み。Find: は名前検索、Call: は関数実行を示す。[Microsoft CE CoInitialize](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms863914%28v%3Dmsdn.10%29)。
 
-ビルド: `python tools/ce-mtp-export/build.py`。テスト: `python tools/ce-mtp-export/test_emulation.py`。
+## 検証と解析
 
-MtpExport.exe（14,848 bytes）SHA-256: `00f7b92f4373c1d3458dcfb0842c7a4257ca6c9dcb14cc821017f0ec49bacff3`。
+実ARM PEの84ケース×2ロードアドレス、計168件合格。バックアップの失敗・照合不一致・EDB使用中・未知設定ではDB初期化を呼ばず、DB初期化失敗と復元の各失敗、既存DBの非上書き、DB終了前のMTP通知抑止を検証した。テストはARM PEを2ロードアドレスで模擬APIに対して実行する。実機のCOM/DB/USB・PCの一覧/ダウンロード・DB復旧は未確認。Claude CLI読み取り専用レビューとローカルの独立静的解析を実施した。
 
-[解析レポート](../../analysis/mtp-export/REPORT.md)に根拠と未確認事項を記録している。
+ビルド: `python tools/ce-mtp-export/build.py`。検証: `python tools/ce-mtp-export/test_emulation.py`。
 
-Claude CLI（Sonnet）の読み取り専用レビューも実施。失敗コピーに残り得る部分ファイルを容量枠へ計上するため、試行前に列挙サイズを予約するよう修正した。コピー中の原本のサイズ変化、ディレクトリ・DBの管理領域、他プロセスの書込みはこの容量計算に含まれない。PEのスタック予約は128 KiB。
+[解析レポート](../../analysis/mtp-export/REPORT.md)、[初期化漏れと削除経路](../../analysis/mtp-export/stage3-init.md)、[EDB列挙・同期・保護の根拠](../../analysis/mtp-export/db-guard-review.md)。
 
-## Stage 1 / Error 0x57 / CoInitialize の修正
-
-旧版は非対応のCoInitializeを名前で探していた。解析済みole32.dllのexportにも存在せず、純正mstransfer.exeはCoInitializeExをimportしている。CoInitializeEx(NULL, COINIT_MULTITHREADED=0)へ修正した。Find: はGetProcAddressWによる検索、Call: は関数実行での失敗を区別する。S_FALSEも成功としてCoUninitializeと対応させる。実機でこの先の初期化に成功するかは未確認。
-
-根拠: [Microsoft CE CoInitialize](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms863914%28v%3Dmsdn.10%29)、[CoInitializeEx](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms863915%28v%3Dmsdn.10%29)。
-
-## Stage 3 / Failures 1 / 0x80004005 の診断版
-
-旧版のCreate snapshot directory表示はDB登録でも残っていた。Failures=1からディレクトリ作成後のregisterItem内で停止したと判断できる。この版はDB FindOrCreateItem、DB SetProperty name (2)、DB SetProperty title (25)、DB Relate root (0)、DB Adjust rootを個別表示し、最初の失敗IDも表示する。再転送してAPI名・Error・Failed item IDを確認する。
-
-純正MTPがCOM生成後に行う媒体DB初期化（vtable+0x0c）の欠落が確認され、E_FAILの原因候補になった。しかし、その初期化は失敗時に既存DBを削除し得るため、診断版にはまだ追加していない。MTP公開成功を保証する修正ではない。[追加解析](../../analysis/mtp-export/stage3-init.md)に根拠と未確認事項を記した。Claude CLIの読み取り専用レビューを実施し、最初の失敗保持・表示順序・失敗IDの改善も反映した。
+MtpExport.exe（32,768 bytes）SHA-256: `3037b6d2d90fe3d4744040b5c45d39062808e543e74f0c26425b2175dc1b28ea`。

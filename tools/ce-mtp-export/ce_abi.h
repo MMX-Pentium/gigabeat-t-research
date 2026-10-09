@@ -94,6 +94,12 @@ extern BOOL DeleteFileW(const WCHAR *);
 extern BOOL RemoveDirectoryW(const WCHAR *);
 extern HANDLE CreateFileW(const WCHAR *,DWORD,DWORD,void *,DWORD,DWORD,HANDLE);
 extern BOOL WriteFile(HANDLE,const void *,DWORD,DWORD *,void *);
+extern BOOL ReadFile(HANDLE,void *,DWORD,DWORD *,void *);
+extern DWORD GetFileSize(HANDLE,DWORD *);
+extern DWORD SetFilePointer(HANDLE,LONG,LONG *,DWORD);
+extern LONG RegOpenKeyExW(HANDLE,const WCHAR *,DWORD,DWORD,HANDLE *);
+extern LONG RegQueryValueExW(HANDLE,const WCHAR *,DWORD *,DWORD *,unsigned char *,DWORD *);
+extern LONG RegCloseKey(HANDLE);
 extern BOOL FlushFileBuffers(HANDLE);
 extern void ExitThread(DWORD);
 /* CE API definitions: https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms892378(v=msdn.10)
@@ -113,6 +119,8 @@ extern HWND FindWindowW(const WCHAR *,const WCHAR *);
 extern BOOL PostMessageW(HWND,UINT,WPARAM,LPARAM);
 extern BOOL CreateDirectoryW(const WCHAR *,void *);
 extern DWORD GetTickCount(void);
+extern HANDLE CreateMutexW(void *,BOOL,const WCHAR *);
+extern BOOL ReleaseMutex(HANDLE);
 #define WM_APP 0x8000
 #define WAIT_OBJECT_0 0
 #define WAIT_TIMEOUT 258
