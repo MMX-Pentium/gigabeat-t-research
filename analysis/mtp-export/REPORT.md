@@ -30,7 +30,7 @@ MtpExportはordinalによる推測呼出しをせず、名前exportと既知IID 
 
 詳細: [起動条件](startup.md)、[オブジェクト登録・削除・ABI](objects.md)、[診断アプリ](../../tools/ce-compat/README.md)。実機のNK.binが取得できれば、そのROMを使った差分解析へ進める。
 
-提供物: [MtpExportの手順書](../../tools/ce-mtp-export/README.md)。MtpExportの実ARM PEテストは168件、CompatInfoは6件合格。実機のCOM・DB・USB・Windowsでの一覧・ダウンロードは未確認。コピー・登録・起動イベントの模擬APIを用いた検証であり、実機公開成功の証明ではない。
+提供物: [MtpExportの手順書](../../tools/ce-mtp-export/README.md)。MtpExportの実ARM PEテストは212件、CompatInfoは6件合格。実機のCOM・DB・USB・Windowsでの一覧・ダウンロードは未確認。コピー・登録・起動イベントの模擬APIを用いた検証であり、実機公開成功の証明ではない。
 
 ## 実機 Stage 1 / Error 0x57 のフィードバック
 
@@ -51,3 +51,9 @@ CoInitialize表示で停止し、コピー・失敗件数が0という報告を�
 初期化結果0のみ公開へ進む。DB登録で失敗した場合は以降の登録と通知を止める。DB終了+0x10とmutex解放後にPMC/Startedを通知する。失敗した初期化が元DBを消した場合だけ、バックアップを復元用.partialへコピー・flush・全バイト照合し、元パスへrenameする。既存DBは比較結果を表示して自動上書きしない。復旧の意味上の成功や電源断に対する永続性は未実証。
 
 [DB保護の静的根拠](db-guard-review.md)と[操作・復元状態](../../tools/ce-mtp-export/README.md)を参照。Claude CLIはユーザーがexport.cの送信を明示許可した後にレビューを実施した。未検証バックアップと復元の一時名化、復元前比較、DB登録失敗時の停止、明示128 KiBスレッドスタック等を反映した。COM/EDB/USBの実際の挙動を代替する検証ではない。
+
+## Stage 6 / 0x32：プロセス内EDBエンジンの遅延ロード
+
+実機はCE 5.0 build 0と報告された。DB guard 1はEDBマウント列挙で50となり、DB初期化に進まなかった。追加解析では、coredllの列挙APIがプロセス内EDBテーブル未ロード時に50を返し、ローダーを呼ばないことが分かった。別プロセスのマウント状態を示す結果ではないため、50を未マウント扱いしてはならない。
+
+DB guard 2は公開CeMountDBVolExのOPEN_EXISTINGを専用の不存在probeパスへ呼び、欠損2/3の結果後に列挙をやり直す。作成・削除・切詰めフラグは使わず、実DBをprobeへ渡さない。再列挙完了が必要で、予期せぬ成功や不明エラーは停止する。212件のARM模擬検証に合格。実機成功は未確認。[詳細](cedb-enumeration.md)。

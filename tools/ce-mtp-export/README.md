@@ -1,6 +1,6 @@
 # MtpExport：DBを準備して純正画面前にMTPを開始する検証版
 
-MET802の実機報告 `DB FindOrCreateItem / 0x80004005` を受け、前版に抜けていた媒体DBの初期化を追加した。タイトルは **MtpExport - DB guard 1**。COM生成とDB初期化は別の処理で、純正の既知インターフェースを使ってDBを開き、コピーしたファイルを登録してからMTP待機イベントを通知する。
+MET802の実機報告 `DB FindOrCreateItem / 0x80004005` を受け、前版に抜けていた媒体DBの初期化を追加した。タイトルは **MtpExport - DB guard 2**。COM生成とDB初期化は別の処理で、純正の既知インターフェースを使ってDBを開き、コピーしたファイルを登録してからMTP待機イベントを通知する。
 
 **この更新版の実機成功は未確認。** 入手済み米国ROMの解析と、模擬APIを使ったARM実行ファイルの検証に基づく。初期化漏れは実機のE_FAILと整合するが、唯一の原因とまでは確定していない。
 
@@ -8,7 +8,7 @@ MET802の実機報告 `DB FindOrCreateItem / 0x80004005` を受け、前版に�
 
 1. ZIPを展開する。送信計画だけ確認する場合は `powershell -ExecutionPolicy Bypass -File .\deploy.ps1 -DryRun`。
 2. 純正MTPが使える状態でUSB接続し、同じコマンドから `-DryRun` を外す。既定は機器0、親ID `s10001`。異なる場合は `-Device` と `-Parent` を指定する。MtpExport.exeとCompatInfo.exeを配置し、CEScriptは変更しない。
-3. USB切断・再起動後、純正画面前のKeyFilerから `\Hard Disk2\firmware\MtpExport.exe` を開く。タイトルが **DB guard 1** であることを確認する。KeyFilerは終了せず、純正アプリや別のDB操作アプリを同時に起動しない。
+3. USB切断・再起動後、純正画面前のKeyFilerから `\Hard Disk2\firmware\MtpExport.exe` を開く。タイトルが **DB guard 2** であることを確認する。KeyFilerは終了せず、純正アプリや別のDB操作アプリを同時に起動しない。
 4. まず既定の「nk.bin only」でOK。DBバックアップ・照合・初期化・コピー・登録を行う。
 5. `PMC/Started signaled (candidate)` が出たらUSB接続したPCでMTP一覧を確認する。これはイベント通知成功の表示で、PCからの取得成功を保証しない。
 6. MTPの `MtpExport-数字\Hard Disk\nk.bin` を取得する。
@@ -83,10 +83,20 @@ CompatInfo.exeはOSバージョン・不足DLL/関数を表示する。上下で
 
 ## 検証と解析
 
-実ARM PEの84ケース×2ロードアドレス、計168件合格。バックアップの失敗・照合不一致・EDB使用中・未知設定ではDB初期化を呼ばず、DB初期化失敗と復元の各失敗、既存DBの非上書き、DB終了前のMTP通知抑止を検証した。テストはARM PEを2ロードアドレスで模擬APIに対して実行する。実機のCOM/DB/USB・PCの一覧/ダウンロード・DB復旧は未確認。Claude CLI読み取り専用レビューとローカルの独立静的解析を実施した。
+実ARM PEの106ケース×2ロードアドレス、計212件合格。バックアップの失敗・照合不一致・EDB使用中・未知設定ではDB初期化を呼ばず、DB初期化失敗と復元の各失敗、既存DBの非上書き、DB終了前のMTP通知抑止を検証した。テストはARM PEを2ロードアドレスで模擬APIに対して実行する。実機のCOM/DB/USB・PCの一覧/ダウンロード・DB復旧は未確認。Claude CLI読み取り専用レビューとローカルの独立静的解析を実施した。
 
 ビルド: `python tools/ce-mtp-export/build.py`。検証: `python tools/ce-mtp-export/test_emulation.py`。
 
 [解析レポート](../../analysis/mtp-export/REPORT.md)、[初期化漏れと削除経路](../../analysis/mtp-export/stage3-init.md)、[EDB列挙・同期・保護の根拠](../../analysis/mtp-export/db-guard-review.md)。
 
-MtpExport.exe（32,768 bytes）SHA-256: `3037b6d2d90fe3d4744040b5c45d39062808e543e74f0c26425b2175dc1b28ea`。
+MtpExport.exe（33,280 bytes）SHA-256: `8e813fd372c9515dcd1ba80810c020bb624c072295c45362be9b318469465f76`。
+
+## Stage 6 / Check DB mounts / 0x32 の修正
+
+実機報告はCE 5.0 build 0。0x32は50（ERROR_NOT_SUPPORTED）。解析済みROMではEDBエンジンがこのプロセスで未ロードの場合も列挙が50を返すため、機種非対応やDB破損とは確定できない。
+
+DB guard 2は、最初の列挙呼出しが50になった場合、一度だけ公開API CeMountDBVolExを専用snapshot内の不存在ファイル `__edb_probe__.edb` へOPEN_EXISTING=3で呼ぶ。新規作成・上書き・切詰めフラグは使わない。事前属性が欠損2/3、マウントも欠損2/3の場合にだけ、EDB GUIDを初期化して列挙を再試行する。
+
+これは実DBをマウントせずにエンジンの遅延ロードを起こす処理で、50を未マウントとして通すものではない。再列挙が259で終わり、対象DBが見つからなかった場合だけ従来のバックアップへ進む。途中エラーや再度50なら停止する。予期せずprobeマウントに成功した場合は、妥当な出力GUIDだけをアンマウントして停止する。不正GUIDなら解除対象を推測しない。APIが不足している、エンジンが実際に非対応、probeが既にある等の場合も停止する。
+
+GUIタイトルのDB guard 2を確認して試す。停止したらStage・Error・API名・画面下部のDB状態を記録する。実機でのエンジンロードとMTP取得は未確認。[遅延ロードの解析](../../analysis/mtp-export/cedb-enumeration.md)。

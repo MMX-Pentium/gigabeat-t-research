@@ -11,6 +11,7 @@ REGS=[UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3]
 STOP,STUB,STACK,DATA=0x700000,0x710000,0x800000,0x900000
 A,B=DATA,DATA+0x100
 EXPORTS=['CoInitializeEx','CoUninitialize','PmcCreateMediaLibrary','FindOrCreateItem','AdjustItemForMtp','GetDiskFreeSpaceExW','CeEnumDBVolumes']
+OPTIONAL=['CeMountDBVolEx','CeUnmountDBVol']
 
 class Machine:
     def __init__(self,base):
@@ -23,7 +24,7 @@ class Machine:
         self.apis={};self.dynamic={}
         for i,imp in enumerate(pe.DIRECTORY_ENTRY_IMPORT[0].imports):
             addr=STUB+4*i;self.apis[addr]=names[imp.ordinal];self.put(imp.address,addr)
-        for i,name in enumerate(EXPORTS+['QI','Release','SetProperty','Relate','DBInitialize','DBClose']):
+        for i,name in enumerate(EXPORTS+OPTIONAL+['QI','Release','SetProperty','Relate','DBInitialize','DBClose']):
             addr=STUB+0x1000+i*4;self.dynamic[name]=addr;self.apis[addr]=name
         for obj in [A,B]:
             table=obj+0x400;self.put(obj,table)
@@ -42,6 +43,7 @@ class Machine:
         self.short_read=False;self.short_write=False;self.reopen_fail=False;self.rewind_fail=False;self.fail_source_open=False
         self.rename_fail=False;self.recovery_corrupt=False;self.init_changes=False
         self.restore_rename_fail=False;self.restore_flush_fail=False;self.restore_close_fail=False;self.mount_path=None;self.mounted_after=0
+        self.engine_loaded=True;self.mount_error=2;self.mount_success=False;self.unmount_fail=False;self.unmount_error=5;self.probe_guid=(0x12345ff,0,0,0);self.probe_exists=False;self.probe_attr_error=None;self.mount_stale=False;self.repeat_enum50=False;self.midlist50=False;self.afterload_mounted=False
         self.write('window',9);self.write('stopEvent',22);self.uc.hook_add(UC_HOOK_CODE,self.hook)
     def address(self,n):return self.syms[n][0]+self.base-BASE
     def put(self,p,v):self.uc.mem_write(p,struct.pack('<I',v&0xffffffff))
@@ -68,10 +70,11 @@ class Machine:
         n=self.apis[addr];a=[self.arg(i) for i in range(6)];r=1
         assert uc.reg_read(UC_ARM_REG_SP)%8==0,'unaligned '+n
         if n=='GetLastError':r=self.error
+        elif n=='SetLastError':self.error=a[0];self.calls.append((n,a[0]))
         elif n=='LoadLibraryW':
             s=self.string(a[0]);self.calls.append((n,s));r=0 if self.absent_helper and s.endswith('mlHelper.dll') else 44 if s.endswith('mlHelper.dll') else 55;self.error=126 if not r else 0
         elif n=='GetProcAddressW':
-            s=self.string(a[1]);assert s in EXPORTS,s;self.calls.append((n,s));r=0 if s in self.missing else self.dynamic[s];self.error=self.lookup_error if not r else 0
+            s=self.string(a[1]);assert s in EXPORTS+OPTIONAL,s;self.calls.append((n,s));r=0 if s in self.missing else self.dynamic[s];self.error=self.lookup_error if not r else 0
         elif n=='CoInitializeEx':
             assert a[:2]==[0,0], 'CE COM requires NULL, COINIT_MULTITHREADED';self.calls.append((n,a[0],a[1]));r=0x80004005 if self.com_fail else self.com_result
         elif n=='CoUninitialize':self.calls.append((n,))
@@ -141,9 +144,24 @@ class Machine:
             guid=bytes(uc.mem_read(a[0],16));assert a[2]==260
             if guid==struct.pack('<4I',255,0,0,0):
                 self.calls.append((n,'start'))
-            if self.mounted or self.enum_forever or self.mount_path or (self.mounted_after and len(self.has(n))>=self.mounted_after):
+            if not self.engine_loaded or self.repeat_enum50:r=0;self.error=50
+            elif self.midlist50:
+                if guid==struct.pack('<4I',255,0,0,0):uc.mem_write(a[1],('\\Other.edb\0').encode('utf-16le'));self.put(a[0],1)
+                else:r=0;self.error=50
+            elif self.mounted or self.enum_forever or self.mount_path or (self.mounted_after and len(self.has(n))>=self.mounted_after):
                 s=self.mount_path or (self.dbpath if self.mounted or self.mounted_after else '\\Other.edb');uc.mem_write(a[1],(s+'\0').encode('utf-16le'));self.put(a[0],1)
             else:r=0;self.error=self.enum_error
+        elif n=='CeMountDBVolEx':
+            p=self.string(a[1]);assert p==self.string(self.address('snapshot'))+'\\__edb_probe__.edb' and p!=self.dbpath
+            assert a[2:4]==[0,3] and bytes(uc.mem_read(a[0],16))==struct.pack('<4I',255,0,0,0) and self.lock
+            self.calls.append((n,p,a[3]));self.engine_loaded=True
+            if self.afterload_mounted:self.mounted=True
+            r=1 if self.mount_success else 0
+            if r:uc.mem_write(a[0],struct.pack('<4I',*self.probe_guid))
+            if not self.mount_stale:self.error=self.mount_error
+        elif n=='CeUnmountDBVol':
+            assert bytes(uc.mem_read(a[0],16))==struct.pack('<4I',*self.probe_guid)
+            self.calls.append((n,));r=0 if self.unmount_fail else 1;self.error=self.unmount_error if not r else self.error
         elif n=='CreateFileW':
             p=self.string(a[0]);assert a[2]==0 and a[5]==0x80
             if p==self.dbpath:assert a[1]==0x80000000 and a[4]==3 and self.lock and not self.dbopen
@@ -180,7 +198,10 @@ class Machine:
             self.calls.append((n,a[0]));f=self.handles.pop(a[0],None)
             if f and (self.close_failure or (self.restore_close_fail and f[0].endswith('.restore.partial'))):r=0;self.error=5
         elif n=='GetFileAttributesW':
-            p=self.string(a[0]);r=0x80 if p in self.fs else 0xffffffff;self.error=2 if r==0xffffffff else 0
+            p=self.string(a[0]);self.calls.append((n,p))
+            if p.endswith('\\__edb_probe__.edb'):
+                r=0x80 if self.probe_exists else 0xffffffff;self.error=self.probe_attr_error if self.probe_attr_error is not None else 2 if r==0xffffffff else 0
+            else:r=0x80 if p in self.fs else 0xffffffff;self.error=2 if r==0xffffffff else 0
         elif n=='DBInitialize':
             assert a[0]==B and self.lock and not self.handles and self.get('backupVerified')==1
             assert self.content[self.string(self.address('backupPath'))]==self.content[self.dbpath]
@@ -444,6 +465,57 @@ def tests(base):
         def mounted_later(m,round_number=round_number):
             m.mounted_after=round_number;m.call('run');assert not m.has('DBInitialize') and not m.has('EventModify') and m.get('failureError')==32
         check('DB mounted during backup/preinit check prevents init: '+str(round_number),mounted_later)
+    def lazy_success(m):
+        m.engine_loaded=False;m.call('run');assert m.get('completed')==1 and m.get('backupVerified')==1 and len(m.has('CeMountDBVolEx'))==1
+        assert not m.has('CeUnmountDBVol') and len(m.has('CeEnumDBVolumes'))==4
+        names=[c[0] for c in m.calls];assert names.index('CeMountDBVolEx')<names.index('CreateFileW')<names.index('DBInitialize')
+    check('Lazy EDB initializes with missing OPEN_EXISTING probe, then re-enumerates and backs up before DB init',lazy_success)
+    def already_loaded(m):
+        m.call('run');assert not m.has('CeMountDBVolEx') and not any(c[1] in OPTIONAL for c in m.has('GetProcAddressW'))
+    check('Loaded EDB never resolves or invokes optional loader APIs',already_loaded)
+    for api in OPTIONAL:
+        def missing_optional(m,api=api):
+            m.engine_loaded=False;m.missing.add(api);m.call('run');assert m.get('failureError')==127 and not m.has('CeMountDBVolEx') and not m.has('DBInitialize') and not m.has('CreateFileW')
+        check('Missing lazy EDB optional API fails closed: '+api,missing_optional)
+    for error in [50,126,5,0]:
+        def mount_failed(m,error=error):
+            m.engine_loaded=False;m.mount_error=error;m.call('run');assert m.get('failureError')==(error or 31)
+            assert len(m.has('CeMountDBVolEx'))==1 and not m.has('CreateFileW') and not m.has('DBInitialize') and not m.has('EventModify')
+        check('Unexpected probe open error does not authorize unmounted DB: '+str(error),mount_failed)
+    def mount_stale(m):
+        m.engine_loaded=False;m.mount_stale=True;m.call('run');assert m.get('failureError')==31 and not m.has('DBInitialize')
+    check('Probe false result cannot reuse stale FILE_NOT_FOUND from attribute check',mount_stale)
+    def probe_exists(m):
+        m.engine_loaded=False;m.probe_exists=True;m.call('run');assert m.get('failureError')==183 and not m.has('CeMountDBVolEx') and not m.has('DBInitialize')
+    check('Unexpected existing probe is never mounted',probe_exists)
+    for error in [5,0]:
+        def attr_error(m,error=error):
+            m.engine_loaded=False;m.probe_attr_error=error;m.call('run');assert m.get('failureError')==(error or 31) and not m.has('CeMountDBVolEx') and not m.has('DBInitialize')
+        check('Probe attributes must prove missing file: '+str(error),attr_error)
+    for failed in [False,True]:
+        def unexpected_success(m,failed=failed):
+            m.engine_loaded=False;m.mount_success=True;m.unmount_fail=failed;m.call('run')
+            assert len(m.has('CeUnmountDBVol'))==1 and m.get('failureError')==(5 if failed else 183) and not m.has('DBInitialize') and not m.has('CreateFileW')
+        check('Unexpected successful probe mount unmounts only returned GUID then stops: '+str(failed),unexpected_success)
+    def repeat50(m):
+        m.engine_loaded=False;m.repeat_enum50=True;m.call('run');assert m.get('failureError')==50 and len(m.has('CeMountDBVolEx'))==1 and len(m.has('CeEnumDBVolumes'))==2 and not m.has('DBInitialize')
+    check('Repeated enumeration error50 is bounded to one bootstrap attempt',repeat50)
+    def midlist(m):
+        m.midlist50=True;m.call('run');assert m.get('failureError')==50 and not m.has('CeMountDBVolEx') and not m.has('CreateFileW') and not m.has('DBInitialize')
+    check('Error50 after first enumerated volume never bootstraps or assumes unmounted',midlist)
+    def mounted_loaded(m):
+        m.engine_loaded=False;m.afterload_mounted=True;m.call('run');assert m.get('failureError')==32 and len(m.has('CeMountDBVolEx'))==1 and not m.has('CreateFileW') and not m.has('DBInitialize')
+    check('Target DB detected mounted after lazy engine loads prevents backup and init',mounted_loaded)
+    def unmount_without_error(m):
+        m.engine_loaded=False;m.mount_success=True;m.unmount_fail=True;m.unmount_error=0;m.call('run')
+        assert m.get('failureError')==31 and not m.has('DBInitialize')
+    check('Probe unmount failure without Win32 error maps to31 not successful-looking zero',unmount_without_error)
+    for guid in [(255,0,0,0),(0,0,0,0),(0xffffffff,)*4,(0x12345,0,0,0)]:
+        def invalid_guid(m,guid=guid):
+            m.engine_loaded=False;m.mount_success=True;m.probe_guid=guid;m.call('run')
+            assert m.get('failureError')==13 and not m.has('CeUnmountDBVol') and not m.has('DBInitialize')
+        check('Invalid probe output GUID is never passed to unmount: '+str(guid),invalid_guid)
+
     return out
 
 if __name__=='__main__':

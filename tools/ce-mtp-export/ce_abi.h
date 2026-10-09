@@ -85,6 +85,7 @@ extern HANDLE FindFirstFileW(const WCHAR *,CE_FIND_DATA *);
 extern BOOL FindNextFileW(HANDLE,CE_FIND_DATA *);
 extern BOOL FindClose(HANDLE);
 extern DWORD GetLastError(void);
+extern void SetLastError(DWORD);
 extern BOOL CreateProcessW(const WCHAR *,WCHAR *,void *,void *,BOOL,DWORD,void *,const WCHAR *,void *,PROCESS_INFORMATION *);
 extern BOOL CloseHandle(HANDLE);
 extern DWORD GetFileAttributesW(const WCHAR *);

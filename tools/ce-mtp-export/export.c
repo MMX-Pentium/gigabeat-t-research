@@ -26,6 +26,8 @@ static unsigned char backupBuffer[4096],verifyBuffer[4096];
 static volatile DWORD backupVerified,recoveryState,recoveryError;
 static BOOL databaseOpened,databaseFailed;
 static HANDLE databaseMutex;static BOOL databaseMutexOwned;
+static BOOL engineBootstrapTried;
+static void *resolve(HANDLE,const WCHAR *);
 static const WCHAR cls[]=L"GigabeatMtpExport";
 static unsigned len(const WCHAR *s){unsigned n=0;while(s[n])++n;return n;}
 static void copy(WCHAR *d,const WCHAR *s,unsigned cap){unsigned i=0;while(s[i]&&i+1<cap){d[i]=s[i];++i;}d[i]=0;}
@@ -80,10 +82,40 @@ static BOOL databaseLocation(void){WCHAR classId[64],key[128],root[260];
     if(!join(databasePath,root,L"MediaLibrary.edb")){fail(206);return 0;}
     return 1;
 }
+/* Enum does not load the EDB engine. Only probe a known absent private path. */
+static BOOL bootstrapDatabaseEngine(void){
+    typedef BOOL (*MOUNT_DB)(void *,WCHAR *,void *,DWORD);
+    typedef BOOL (*UNMOUNT_DB)(void *);
+    MOUNT_DB mount;UNMOUNT_DB unmount;DWORD guid[4]={0xff,0,0,0},attr,e;WCHAR probe[260];HANDLE core=GetModuleHandleW(L"coredll.dll");
+    engineBootstrapTried=1;
+    if(!core){lastApi=L"Find coredll module";e=GetLastError();fail(e?e:6);return 0;}
+    mount=(MOUNT_DB)resolve(core,L"CeMountDBVolEx");if(!mount){fail(lastError);return 0;}
+    unmount=(UNMOUNT_DB)resolve(core,L"CeUnmountDBVol");if(!unmount){fail(lastError);return 0;}
+    lastApi=L"Check private EDB probe";if(!join(probe,snapshot,L"__edb_probe__.edb")){fail(206);return 0;}
+    SetLastError(0);attr=GetFileAttributesW(probe);e=GetLastError();
+    if(attr!=0xffffffffUL){fail(183);return 0;}if(e!=2&&e!=3){fail(e?e:31);return 0;}
+    /* OPEN_EXISTING=3: never use CREATE/OPEN_ALWAYS/TRUNCATE on this path. */
+    lastApi=L"Load EDB (open only)";SetLastError(0);
+    if(mount(guid,probe,NULL,3)){
+        lastApi=L"Unexpected probe mount";
+        /* The public API writes the new volume GUID to its output parameter. */
+        if((guid[0]&0xff)!=0xff||(guid[0]==0xff&&!guid[1]&&!guid[2]&&!guid[3])||
+           (!guid[0]&&!guid[1]&&!guid[2]&&!guid[3])||
+           (guid[0]==0xffffffffUL&&guid[1]==0xffffffffUL&&guid[2]==0xffffffffUL&&guid[3]==0xffffffffUL)){fail(13);return 0;}
+        SetLastError(0);if(!unmount(guid)){e=GetLastError();fail(e?e:31);return 0;}
+        fail(183);return 0;
+    }
+    e=GetLastError();if(e!=2&&e!=3){fail(e?e:31);return 0;}
+    return 1; /* Still must enumerate and prove that the target DB is unmounted. */
+}
 /* EDB invalid GUID is ff00... (not the all-ff CEDB sentinel). */
 static BOOL databaseUnmounted(void){DWORD guid[4]={0xff,0,0,0},i,e;WCHAR path[260];lastApi=L"Check DB mounts";
     for(i=0;i<512;++i){path[0]=0;path[259]=0;
-        if(!enumVolumes(guid,path,260)){e=GetLastError();if(e==259)return 1;fail(e?e:31);return 0;}
+        SetLastError(0);
+        if(!enumVolumes(guid,path,260)){e=GetLastError();if(e==259)return 1;
+            if(e==50&&i==0&&!engineBootstrapTried){if(!bootstrapDatabaseEngine())return 0;
+                guid[0]=0xff;guid[1]=guid[2]=guid[3]=0;i=0xffffffffUL;lastApi=L"Check DB mounts (retry)";continue;}
+            fail(e?e:31);return 0;}
         if(path[0]!='\\'||path[259]){fail(13);return 0;}
         for(DWORD j=0;path[j];++j)if(path[j]=='/'||(path[j]=='.'&&path[j+1]=='.')||(j&&path[j]=='\\'&&path[j-1]=='\\')){fail(13);return 0;}
         if(equalI(path,databasePath)){lastApi=L"DB mounted; stopped";fail(32);return 0;}
@@ -247,7 +279,7 @@ done:
 static void text(HDC dc,int y,const WCHAR *s,int w){RECT r={4,y,w-4,y+20};DrawTextW(dc,s,-1,&r,DT_SINGLELINE|DT_END_ELLIPSIS);}
 static void line(HDC dc,int y,const WCHAR *s,DWORD value,int w){WCHAR b[100],n[12];copy(b,s,100);decimal(n,value);append(b,n,100);text(dc,y,b,w);}
 static void paint(HWND hwnd){PAINTSTRUCT ps;RECT r;WCHAR e[40],n[12];HDC dc=BeginPaint(hwnd,&ps);HANDLE old;GetClientRect(hwnd,&r);FillRect(dc,&r,brush);SetBkMode(dc,TRANSPARENT);SetTextColor(dc,RGB(240,240,255));old=SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
-    text(dc,2,L"MtpExport - DB guard 1",r.right);text(dc,24,stopping?L"Stopping; wait for file/API call":running?L"Exporting...":completed?L"PMC/Started signaled (candidate)":stage?L"Ended; inspect error / partial files":L"Up/Down selects; OK starts",r.right);
+    text(dc,2,L"MtpExport - DB guard 2",r.right);text(dc,24,stopping?L"Stopping; wait for file/API call":running?L"Exporting...":completed?L"PMC/Started signaled (candidate)":stage?L"Ended; inspect error / partial files":L"Up/Down selects; OK starts",r.right);
     text(dc,46,selected==0?L"> nk.bin only (default)":selected==1?L"> Hard Disk tree":selected==2?L"> Hard Disk2 tree":L"> Both trees",r.right);
     line(dc,68,L"Stage: ",stage,r.right);line(dc,90,L"Files copied/published: ",copied,r.right);line(dc,112,L"Skipped: ",skipped,r.right);line(dc,134,L"Failures: ",failed,r.right);hex(n,failureApi?failureError:lastError);copy(e,L"Error: ",40);append(e,n,40);text(dc,156,e,r.right);
     text(dc,178,failureApi?failureApi:lastApi,r.right);text(dc,200,L"Back: hide / keep alive",r.right);text(dc,222,L"Play: stop / exit",r.right);
