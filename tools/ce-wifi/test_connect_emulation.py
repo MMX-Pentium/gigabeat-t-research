@@ -11,7 +11,7 @@ DYNAMIC={
 '?WLAN_GetPowerStatus@@YAHPAH@Z':'power','?WLAN_GetConnectStatus@@YAHPAHPAG@Z':'link',
 '?WLAN_GetLastError@@YAIXZ':'error','?WLAN_PowerOn@@YAHXZ':'on','?WLAN_Disconnect@@YAHXZ':'disconnect',
 '?WLAN_ConnectCancel@@YAHXZ':'cancel',
-'?WLAN_Connect@@YAHPBGW4_NDIS_802_11_NETWORK_INFRASTRUCTURE@@W4_NDIS_802_11_AUTHENTICATION_MODE@@W4_NDIS_802_11_WEP_STATUS@@K0K@Z':'connect',
+'?WLAN_Connect@@YAHPBGW4_NDIS_802_11_NETWORK_INFRASTRUCTURE@@W4_NDIS_802_11_AUTHENTICATION_MODE@@W4_NDIS_802_11_WEP_STATUS@@K0KK00@Z':'connect',
 '?WLAN_SetIPConfig@@YAHHPBG0000@Z':'setIP','?WLAN_GetIPStatus@@YAHPAG0000@Z':'getIP',
 '?GetInstance@CWiFiSettingDB@@SA?AW4SD_RESULT@@PAPAV1@@Z':'dbGet',
 '?GetNetCfgList@CWiFiSettingDB@@QBAABUtagNetCfgList@@XZ':'dbList',
@@ -30,16 +30,16 @@ class Machine(Common):
   for i,(ex,role) in enumerate(DYNAMIC.items()):
    a=STUB+0x1000+i*4;self.dynamic[ex]=a;self.apis[a]=role
   self.calls=[];self.power=0;self.connected=False;self.ip='0.0.0.0';self.ssid='Saved AP';self.stop_set=False;self.waits=[0];self.error=42;self.fail=set();self.duplicate=False;self.missing=set();self.worker_done=False;self.file_attributes=0;self.file_exists=True;self.connect_sets_stop=False;self.cancel_clears_busy=True;self.link_sequence=[]
-  self.thread_fail_call=0;self.thread_calls=0
+  self.thread_fail_call=0;self.thread_calls=0;self.missing_dll=set()
   self.profile=self.make_profile();self.dbptr=STACK+0x1000;self.listptr=STACK+0x2000
   self.uc.mem_write(self.listptr,struct.pack('<I',1)+self.profile)
   self.uc.hook_add(UC_HOOK_CODE,self.hook)
  def w(self,p,s):self.uc.mem_write(p,s.encode('utf-16le')+b'\0\0')
  def make_profile(self):
-  p=bytearray(0x370)
+  p=bytearray(0x8e0)
   def d(off,v):struct.pack_into('<I',p,off,v)
   def s(off,v):b=v.encode('utf-16le')+b'\0\0';p[off:off+len(b)]=b
-  d(0,0);s(4,'Saved AP');d(0x48,3);d(0x4c,6);d(0x50,10);s(0x54,'secret-key');d(0xd8,2);d(0xdc,1);s(0xe0,'10.0.0.4');s(0x100,'255.255.255.0');s(0x120,'10.0.0.1');d(0x140,1);s(0x144,'10.0.0.1')
+  d(0,0);s(0x10,'Saved AP');d(0x54,7);d(0x58,6);d(0x5c,10);s(0x60,'secret-key');d(0xe4,2);d(0xe8,1);s(0xec,'10.0.0.4');s(0x10c,'255.255.255.0');s(0x12c,'10.0.0.1');d(0x14c,1);s(0x150,'10.0.0.1')
   return bytes(p)
  def init(self):
   for v,e in zip(VARS,DYNAMIC):self.writeint(v,self.dynamic[e])
@@ -66,7 +66,7 @@ class Machine(Common):
   elif n=='setIP':
    ar=tuple(self.arg(i) for i in range(6));self.calls.append((n,ar[0],*[self.string(x) for x in ar[1:]]));ret=n not in self.fail
   elif n=='connect':
-   ar=tuple(self.arg(i) for i in range(7));assert self.string(ar[0])=='Saved AP' and ar[1:5]==(1,3,6,2) and self.string(ar[5])=='secret-key' and ar[6]==10,'Seven argument ABI'
+   ar=tuple(self.arg(i) for i in range(10));assert self.string(ar[0])=='Saved AP' and ar[1:5]==(1,7,6,2) and self.string(ar[5])=='secret-key' and ar[6:]==(10,0,0,0),'Ten argument ABI including explicit no-hotspot-login'
    self.calls.append((n,'credentials-redacted'));ret=n not in self.fail
    if ret:self.connected=True;self.ip='10.0.0.8'
    if self.connect_sets_stop:self.stop_set=True
@@ -86,7 +86,9 @@ class Machine(Common):
   elif n=='CreateThread':
    self.calls.append((n,args[2]));self.thread_calls+=1;ret=0 if self.thread_calls==self.thread_fail_call else 34 if args[2]==self.address('cancelMonitor') else 33
   elif n=='GetLastError':ret=self.error
-  elif n=='LoadLibraryW':self.calls.append((n,self.string(args[0])));ret=44
+  elif n=='LoadLibraryW':
+   path=self.string(args[0]);self.calls.append((n,path));ret=0 if path in self.missing_dll else 44
+   if not ret:self.error=126
   elif n=='GetProcAddressW':
    ex=self.string(args[1]);assert ex in DYNAMIC,ex;self.calls.append((n,ex));ret=0 if ex in self.missing else self.dynamic[ex]
   elif n=='FindWindowW':self.calls.append((n,self.string(args[0]),self.string(args[1])));ret=9
@@ -108,7 +110,7 @@ def tests(base):
   m.call('monitor',0);assert len(m.has('on'))==1 and len(m.has('connect'))==1 and m.integer('stage')==7
   assert m.has('setIP')==[('setIP',1,'10.0.0.4','255.255.255.0','10.0.0.1',None,None)]
   assert not m.has('SendMessageW');assert m.integer('ipValid')==1
- check('Before stock UI: direct power and exact native 7/6 argument calls',first)
+ check('Before stock UI: direct power and exact MET802 native 10/6 argument calls',first)
  def healthy(m):m.power=1;m.connected=True;m.ip='10.0.0.9';m.call('monitor',0);assert not m.has('disconnect') and not m.has('connect') and m.integer('stage')==7
  check('Healthy link and IPv4 leaves current connection untouched',healthy)
  def stale(m):m.power=1;m.connected=True;m.call('monitor',0);assert m.has('disconnect') and m.has('connect')
@@ -142,21 +144,28 @@ def tests(base):
  def directory(m):m.file_attributes=0x10;m.call('loadProfiles');assert not m.has('dbGet') and m.integer('profileCount')==0
  check('Directory at EDB path prevents database initialization',directory)
  def staticip(m):
-  m.uc.mem_write(m.address('profiles')+0xdc,struct.pack('<I',0));m.uc.mem_write(m.address('profiles')+0x140,struct.pack('<I',0));m.call('monitor',0)
+  m.uc.mem_write(m.address('profiles')+0xe8,struct.pack('<I',0));m.uc.mem_write(m.address('profiles')+0x14c,struct.pack('<I',0));m.call('monitor',0)
   assert m.has('setIP')==[('setIP',0,'10.0.0.4','255.255.255.0','10.0.0.1','10.0.0.1',None)]
  check('Static IPv4 and manual DNS use saved fields at native ABI offsets',staticip)
  def bad(m):m.uc.mem_write(m.listptr,struct.pack('<I',6));m.call('loadProfiles');assert m.integer('profileCount')==0 and m.integer('lastError')==0x10011
  check('Unsupported profile count rejected and DB closed',bad)
- def badkey(m):m.uc.mem_write(m.listptr+4+0x50,struct.pack('<I',65));m.call('loadProfiles');assert m.integer('profileCount')==0 and m.integer('lastError')==0x10012
+ def badkey(m):m.uc.mem_write(m.listptr+4+0x5c,struct.pack('<I',65));m.call('loadProfiles');assert m.integer('profileCount')==0 and m.integer('lastError')==0x10012
  check('Invalid key length is rejected before connecting',badkey)
- def truncated(m):m.uc.mem_write(m.listptr+4+0x50,struct.pack('<I',11));m.call('loadProfiles');assert m.integer('profileCount')==0 and m.integer('lastError')==0x10012
+ def truncated(m):m.uc.mem_write(m.listptr+4+0x5c,struct.pack('<I',11));m.call('loadProfiles');assert m.integer('profileCount')==0 and m.integer('lastError')==0x10012
  check('Declared key length exceeding terminated string is rejected',truncated)
  def duplicate(m):m.duplicate=True;m.call('entry');assert not m.has('LoadLibraryW') and not m.has('CreateThread') and m.has('PostMessageW')[0][2]==0x8002
  check('Duplicate launch reveals resident instance without new threads',duplicate)
- def entry(m):m.writeint('workerThread',0);m.call('entry');assert len(m.has('GetProcAddressW'))==12 and not m.has('CreateThread');assert bytes(m.uc.mem_read(m.address('profiles'),0x370*5))==bytes(0x370*5)
+ def entry(m):m.writeint('workerThread',0);m.call('entry');assert len(m.has('GetProcAddressW'))==12 and not m.has('CreateThread');assert bytes(m.uc.mem_read(m.address('profiles'),0x8e0*5))==bytes(0x8e0*5)
  check('Entry resolves native exports but requires explicit OK; clears secrets on exit',entry)
  def missingapi(m):m.writeint('workerThread',0);m.missing.add(next(iter(DYNAMIC)));m.call('entry');assert m.integer('apiReady')==0 and not m.has('dbGet');m.call('procedure',9,0x100,13,0);assert not m.has('CreateThread') and not m.has('dbGet')
  check('Missing WLAN export blocks initial load and later OK retry safely',missingapi)
+ def dependency_name(m):
+  m.writeint('workerThread',0);m.missing.add(next(iter(DYNAMIC)));m.call('entry');assert m.string(m.integer('failedAPI'))=='WLAN_GetPowerStatus' and m.integer('lastError')==127
+  m.call('procedure',9,15,0,0);assert ('DrawTextW','WLAN_GetPowerStatus') in m.calls
+ check('Missing export names the first failing API on screen',dependency_name)
+ def dllfailure(m):
+  m.writeint('workerThread',0);m.missing_dll.add('\\Windows\\WLANLib.dll');m.call('entry');assert m.string(m.integer('failedAPI'))=='\\Windows\\WLANLib.dll' and m.integer('lastError')==126 and not m.has('dbGet')
+ check('Missing DLL names its path and blocks profile access',dllfailure)
  def cancel_creation_failure(m):
   m.writeint('workerThread',0);m.writeint('apiReady',1);m.thread_fail_call=1;m.call('procedure',9,0x100,13,0)
   assert m.has('CreateThread')==[('CreateThread',m.address('cancelMonitor'))] and not m.integer('workerThread') and not m.integer('stopEvent') and not m.has('connect')
@@ -172,6 +181,13 @@ def tests(base):
   p=STACK+0x3000
   for s,expected in [('0.0.0.0',0),('10.0.0.8',1),('256.1.1.1',0),('1..1.1',0),('1.2.3',0)]:m.w(p,s);m.call('validIP',p);assert m.uc.reg_read(UC_ARM_REG_R0)==expected
  check('IPv4 state validation rejects empty/zero/malformed addresses',ipv4)
+ def stride(m):
+  second=bytearray(m.profile);struct.pack_into('<I',second,0,1);m.w(m.listptr,'');m.uc.mem_write(m.listptr,struct.pack('<I',2)+m.profile+bytes(second));m.call('loadProfiles')
+  assert m.integer('profileCount')==2 and bytes(m.uc.mem_read(m.address('profiles')+0x8e0,0x8e0))==bytes(second)
+ check('Two profiles use verified MET802 0x8e0 byte stride',stride)
+ def enterprise(m):
+  m.writeint('workerThread',0);m.writeint('apiReady',1);m.uc.mem_write(m.address('profiles')+0x54,struct.pack('<I',3));m.call('procedure',9,0x100,13,0);assert m.integer('lastError')==0x10013 and not m.has('CreateThread') and not m.has('connect')
+ check('Unsupported enterprise authentication rejected before connection worker',enterprise)
  return results
 if __name__=='__main__':
  report={'scope':'Actual ARM PE; simulated CE/ROM API calls only. Physical AP authentication, DHCP, concurrency and ROM API behavior remain unverified. No device access.','sha256':hashlib.sha256((HERE/'generated/WiFiConnect.exe').read_bytes()).hexdigest(),'runs':[]}

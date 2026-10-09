@@ -91,11 +91,12 @@ def pe_image(elf, apis, ordinal_map):
     return bytes(result)
 
 def main():
-    p=argparse.ArgumentParser(); p.add_argument('--llvm',type=Path,default=ROOT/'tools/toolchain/clang+llvm-23.1.3-x86_64-pc-windows-msvc/bin'); p.add_argument('--connect',action='store_true',help='Build WiFiConnect instead of WiFiHold'); a=p.parse_args()
+    p=argparse.ArgumentParser(); p.add_argument('--llvm',type=Path,default=ROOT/'tools/toolchain/clang+llvm-23.1.3-x86_64-pc-windows-msvc/bin'); p.add_argument('--firmware',type=Path,help='Extracted target ROM directory containing coredll.dll'); p.add_argument('--connect',action='store_true',help='Build WiFiConnect instead of WiFiHold'); a=p.parse_args()
     stem='connect' if a.connect else 'wifi'
     executable='WiFiConnect.exe' if a.connect else 'WiFiHold.exe'
     out=HERE/'generated'; out.mkdir(exist_ok=True)
-    exports=pefile.PE(str(ROOT/'gbt_update_1_2_us/FW/nkbin_dump/coredll.dll'))
+    firmware=a.firmware or (ROOT/'MET802_firmware/generated/nkbin_dump' if a.connect else ROOT/'gbt_update_1_2_us/FW/nkbin_dump')
+    exports=pefile.PE(str(firmware/'coredll.dll'))
     ordinal_map={s.name.decode():s.ordinal for s in exports.DIRECTORY_ENTRY_EXPORT.symbols if s.name}
     import re
     header=(HERE/'ce_abi.h').read_text(encoding='utf-8')
@@ -104,6 +105,17 @@ def main():
     apis=list(dict.fromkeys(apis))
     missing=[n for n in apis if n not in ordinal_map]
     if missing: raise ValueError(f'Not exported by firmware: {missing}')
+    dynamic_exports={}
+    if a.connect:
+        source=(HERE/'connect.c').read_text(encoding='utf-8')
+        for handle,dll in [('library','WLANLib.dll'),('dbLibrary','WiFiCommon.dll')]:
+            required=re.findall(r'resolve\('+handle+r',L"([^"]+)"',source)
+            module=pefile.PE(str(firmware/dll))
+            actual={symbol.name.decode() for symbol in module.DIRECTORY_ENTRY_EXPORT.symbols if symbol.name}
+            missing=[name for name in required if name not in actual]
+            if missing: raise ValueError(f'{dll} missing target exports: {missing}')
+            dynamic_exports[dll]={'sha256':hashlib.sha256((firmware/dll).read_bytes()).hexdigest(),'names':required}
+
     assembly=['.syntax unified','.arm','.section .text.api,"ax",%progbits']
     assembly += ['.global __aeabi_memclr4','__aeabi_memclr4:','cmp r1, #0','bxeq lr','mov r2, #0','1:','strb r2, [r0], #1','subs r1, r1, #1','bne 1b','bx lr',
                  '.global __aeabi_memcpy4','__aeabi_memcpy4:','cmp r2, #0','bxeq lr','2:','ldrb r3, [r1], #1','strb r3, [r0], #1','subs r2, r2, #1','bne 2b','bx lr']
@@ -125,7 +137,7 @@ def main():
     pe=pefile.PE(data=image)
     if pe.OPTIONAL_HEADER.Subsystem!=9 or pe.FILE_HEADER.Machine!=0x1c0: raise ValueError('CE header mismatch')
     if len(pe.DIRECTORY_ENTRY_IMPORT[0].imports)!=len(apis): raise ValueError('Import mismatch')
-    report={'sha256':hashlib.sha256(image).hexdigest(),'bytes':len(image),'machine':'0x1c0','subsystem':9,'entry_rva':hex(elf.entry-BASE),'imports':{n:ordinal_map[n] for n in apis},'base_relocations':len(elf.absolute_relocations()),'runtime_verified':False}
+    report={'firmware_source':str(firmware.relative_to(ROOT)) if firmware.is_relative_to(ROOT) else str(firmware),'coredll_sha256':hashlib.sha256((firmware/'coredll.dll').read_bytes()).hexdigest(),'sha256':hashlib.sha256(image).hexdigest(),'bytes':len(image),'machine':'0x1c0','subsystem':9,'entry_rva':hex(elf.entry-BASE),'imports':{n:ordinal_map[n] for n in apis},'dynamic_exports':dynamic_exports,'base_relocations':len(elf.absolute_relocations()),'runtime_verified':False}
     (out/('connect-build-report.json' if a.connect else 'build-report.json')).write_text(json.dumps(report,indent=2))
     print(json.dumps(report,indent=2))
 

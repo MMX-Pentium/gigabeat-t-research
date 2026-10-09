@@ -40,3 +40,7 @@ __pycache__/
 /analysis/mtp-export/*.txt
 /analysis/mtp-export/*.json
 /ce-mtp-export-arm/
+# Device firmware dumps and reconstructed proprietary modules
+/NK.bin
+/MET802_firmware/*.bin
+/MET802_firmware/generated/
