@@ -4,7 +4,7 @@ typedef LONG HRESULT;
 typedef HRESULT (*CREATE_LIB)(void **);
 typedef HRESULT (*FIND_ITEM)(void *,DWORD,DWORD,const void *,DWORD,DWORD *);
 typedef HRESULT (*ADJUST_ITEM)(void *,DWORD,const void *);
-typedef HRESULT (*CO_INIT)(void *);
+typedef HRESULT (*CO_INIT)(void *,DWORD);
 typedef void (*CO_DONE)(void);
 typedef BOOL (*FREE_SPACE)(const WCHAR *,void *,void *,void *);
 typedef struct {DWORD lo,hi;} U64;
@@ -17,6 +17,7 @@ static HANDLE helper,ole;static void *lib,*nativeLib;static WCHAR snapshot[260];
 static volatile DWORD mode,running,completed,copied,skipped,failed,lastError,stage,bytesCopied;
 static DWORD selected;static int stopping;static BOOL budgetStop;
 static const WCHAR * volatile lastApi=L"Not started";
+static WCHAR resolveLabel[160];
 static const WCHAR cls[]=L"GigabeatMtpExport";
 static unsigned len(const WCHAR *s){unsigned n=0;while(s[n])++n;return n;}
 static void copy(WCHAR *d,const WCHAR *s,unsigned cap){unsigned i=0;while(s[i]&&i+1<cap){d[i]=s[i];++i;}d[i]=0;}
@@ -82,12 +83,12 @@ static void exportRoot(const WCHAR *root,const WCHAR *name,DWORD parent,BOOL nkO
     if(fd.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY){fail(267);return;}if(!join(dst,dst,L"nk.bin")){fail(206);return;}
     exportFile(path,dst,L"nk.bin",id,fd.nFileSizeHigh,fd.nFileSizeLow);
 }
-static void *resolve(HANDLE module,const WCHAR *name){void *p;lastApi=name;p=GetProcAddressW(module,name);if(!p){lastError=GetLastError();if(!lastError)lastError=127;}return p;}
+static void *resolve(HANDLE module,const WCHAR *name){void *p;copy(resolveLabel,L"Find: ",160);append(resolveLabel,name,160);lastApi=resolveLabel;p=GetProcAddressW(module,name);if(!p){lastError=GetLastError();if(!lastError)lastError=127;}return p;}
 static DWORD run(void *ignored){HRESULT hr;void *base=NULL,*checked=NULL;DWORD rootId;WCHAR suffix[12],name[64];BOOL com=0;unsigned attempt;(void)ignored;
     stage=1;lastApi=L"Load ole32.dll";update();ole=LoadLibraryW(L"\\Windows\\ole32.dll");if(!ole){lastError=GetLastError();goto done;}
-    coInit=(CO_INIT)resolve(ole,L"CoInitialize");if(!coInit)goto done;
+    coInit=(CO_INIT)resolve(ole,L"CoInitializeEx");if(!coInit)goto done;
     coDone=(CO_DONE)resolve(ole,L"CoUninitialize");if(!coDone)goto done;
-    lastApi=L"CoInitialize";hr=coInit(NULL);if(hr<0){lastError=(DWORD)hr;goto done;}com=1;
+    lastApi=L"Call: CoInitializeEx";hr=coInit(NULL,0);if(hr<0){lastError=(DWORD)hr;goto done;}com=1;
     lastApi=L"Load mlHelper.dll";helper=LoadLibraryW(L"\\Windows\\mlHelper.dll");if(!helper){lastError=GetLastError();goto done;}
     createLib=(CREATE_LIB)resolve(helper,L"PmcCreateMediaLibrary");if(!createLib)goto done;
     findItem=(FIND_ITEM)resolve(helper,L"FindOrCreateItem");if(!findItem)goto done;

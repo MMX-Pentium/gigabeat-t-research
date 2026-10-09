@@ -10,7 +10,7 @@ HERE=Path(__file__).resolve().parent
 REGS=[UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3]
 STOP,STUB,STACK,DATA=0x700000,0x710000,0x800000,0x900000
 A,B=DATA,DATA+0x100
-EXPORTS=['CoInitialize','CoUninitialize','PmcCreateMediaLibrary','FindOrCreateItem','AdjustItemForMtp','GetDiskFreeSpaceExW']
+EXPORTS=['CoInitializeEx','CoUninitialize','PmcCreateMediaLibrary','FindOrCreateItem','AdjustItemForMtp','GetDiskFreeSpaceExW']
 
 class Machine:
     def __init__(self,base):
@@ -30,7 +30,7 @@ class Machine:
             for offset,name in [(0,'QI'),(8,'Release'),(0x38,'SetProperty'),(0x4c,'Relate')]:self.put(table+offset,self.dynamic[name])
         self.calls=[];self.error=0;self.missing=set();self.qi_ok=True;self.lib_ok=True;self.absent_helper=False
         self.stop=False;self.available=0x70000000;self.enum={};self.next_handle=100;self.item=500
-        self.find_result=1;self.adjust_result=0;self.copy_fail=set();self.dir_fail=set();self.signal_fail=False;self.com_fail=False;self.cancel_after_copy=False;self.root_relate_fail=False;self.parents={}
+        self.find_result=1;self.adjust_result=0;self.copy_fail=set();self.dir_fail=set();self.signal_fail=False;self.com_fail=False;self.com_result=0;self.lookup_error=127;self.cancel_after_copy=False;self.root_relate_fail=False;self.parents={}
         self.fs={'\\Hard Disk':None,'\\Hard Disk\\nk.bin':12,'\\Hard Disk\\folder':None,'\\Hard Disk\\folder\\a.txt':3,
                  '\\Hard Disk2':None,'\\Hard Disk2\\normal.bin':9,'\\Hard Disk2\\MtpExport-old':None,
                  '\\Hard Disk2\\MtpExport-old\\secret.bin':99}
@@ -63,8 +63,9 @@ class Machine:
         elif n=='LoadLibraryW':
             s=self.string(a[0]);self.calls.append((n,s));r=0 if self.absent_helper and s.endswith('mlHelper.dll') else 44 if s.endswith('mlHelper.dll') else 55;self.error=126 if not r else 0
         elif n=='GetProcAddressW':
-            s=self.string(a[1]);assert s in EXPORTS,s;self.calls.append((n,s));r=0 if s in self.missing else self.dynamic[s];self.error=127 if not r else 0
-        elif n=='CoInitialize':self.calls.append((n,));r=0x80004005 if self.com_fail else 0
+            s=self.string(a[1]);assert s in EXPORTS,s;self.calls.append((n,s));r=0 if s in self.missing else self.dynamic[s];self.error=self.lookup_error if not r else 0
+        elif n=='CoInitializeEx':
+            assert a[:2]==[0,0], 'CE COM requires NULL, COINIT_MULTITHREADED';self.calls.append((n,a[0],a[1]));r=0x80004005 if self.com_fail else self.com_result
         elif n=='CoUninitialize':self.calls.append((n,))
         elif n=='PmcCreateMediaLibrary':self.calls.append((n,));self.put(a[0],A if self.lib_ok else 0);r=0 if self.lib_ok else 0x80004005
         elif n=='QI':
@@ -145,6 +146,14 @@ def tests(base):
     def com_failure(m):
         m.com_fail=True;m.call('run');assert not m.has('PmcCreateMediaLibrary') and not m.has('CoUninitialize') and not m.has('EventModify')
     check('Failed COM initialization neither uses DB nor uninitializes unsuccessful COM',com_failure)
+    def lookup_87(m):
+        m.missing.add('CoInitializeEx');m.lookup_error=87;m.call('run')
+        assert m.get('lastError')==87 and m.string(m.get('lastApi'))=='Find: CoInitializeEx'
+        assert not m.has('CoInitializeEx') and not m.has('PmcCreateMediaLibrary')
+    check('Lookup error87 is labelled Find and never invokes COM',lookup_87)
+    def com_already(m):
+        m.com_result=1;m.call('run');assert m.get('completed')==1 and len(m.has('CoUninitialize'))==1
+    check('S_FALSE from COM still balances exactly one CoUninitialize',com_already)
     def lib_failure(m):
         m.lib_ok=False;m.call('run');assert not m.has('QI') and not m.has('CreateDirectoryW') and not m.has('EventModify') and m.has('CoUninitialize')
     check('Failed media library initialization fails closed and releases COM',lib_failure)

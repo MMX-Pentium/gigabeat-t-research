@@ -30,4 +30,8 @@ MtpExportはordinalによる推測呼出しをせず、名前exportと既知IID 
 
 詳細: [起動条件](startup.md)、[オブジェクト登録・削除・ABI](objects.md)、[診断アプリ](../../tools/ce-compat/README.md)。実機のNK.binが取得できれば、そのROMを使った差分解析へ進める。
 
-提供物: [MtpExportの手順書](../../tools/ce-mtp-export/README.md)。MtpExportの実ARM PEテストは64件、CompatInfoは6件合格。実機のCOM・DB・USB・Windowsでの一覧・ダウンロードは未確認。コピー・登録・起動イベントの模擬APIを用いた検証であり、実機公開成功の証明ではない。
+提供物: [MtpExportの手順書](../../tools/ce-mtp-export/README.md)。MtpExportの実ARM PEテストは68件、CompatInfoは6件合格。実機のCOM・DB・USB・Windowsでの一覧・ダウンロードは未確認。コピー・登録・起動イベントの模擬APIを用いた検証であり、実機公開成功の証明ではない。
+
+## 実機 Stage 1 / Error 0x57 のフィードバック
+
+CoInitialize表示で停止し、コピー・失敗件数が0という報告を受けた。旧表示は名前検索と関数実行を区別していなかった。コードでは0x57は名前検索失敗のWin32エラーであり、COM呼出しのHRESULTではない。旧版のCoInitialize名前解決は誤りで、取得済みole32.dllにもexportはない。CoInitializeEx(NULL, 0)に変更し、検索/実行を表示で区別した。初期テストのスタブが架空のCoInitializeを提供していたためこの不備を見逃した。実ROMのexport検査をビルドへ追加し、2引数・検索失敗87・S_FALSEの回帰ケースも追加した。実機での再確認はまだ。

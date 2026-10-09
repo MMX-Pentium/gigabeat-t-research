@@ -57,12 +57,18 @@ Stage 1はDLL/COM準備、2はライブラリと既知IID確認、3はsnapshot�
 
 ## 検証
 
-実ARM PEの32ケース×2ロードアドレス、計64件合格。スナップショットのみの公開、親ID0のルート登録、子の関係、既知IID不一致拒否、native/確認済みインターフェースの使い分け、容量・サイズ・中断・部分失敗、イベント通知条件、DLL解放前のjoinを確認。CompatInfoは6件合格。APIはスタブであり、実機のCOM/DB/USB・Windowsの一覧・ファイル取得は未確認。
+実ARM PEの34ケース×2ロードアドレス、計68件合格。スナップショットのみの公開、親ID0のルート登録、子の関係、既知IID不一致拒否、native/確認済みインターフェースの使い分け、容量・サイズ・中断・部分失敗、イベント通知条件、DLL解放前のjoinを確認。CompatInfoは6件合格。APIはスタブであり、実機のCOM/DB/USB・Windowsの一覧・ファイル取得は未確認。
 
 ビルド: `python tools/ce-mtp-export/build.py`。テスト: `python tools/ce-mtp-export/test_emulation.py`。
 
-MtpExport.exe（14,336 bytes）SHA-256: `84a4c3fbdd29557cf00753f9c6701defcdfc6f2789548bbbdfbededee26a49f9`。
+MtpExport.exe（14,336 bytes）SHA-256: `46b90eb53eefe184aca1819d35cc3beff8576768d4c040c0937c641a5f25c0bd`。
 
 [解析レポート](../../analysis/mtp-export/REPORT.md)に根拠と未確認事項を記録している。
 
 Claude CLI（Sonnet）の読み取り専用レビューも実施。失敗コピーに残り得る部分ファイルを容量枠へ計上するため、試行前に列挙サイズを予約するよう修正した。コピー中の原本のサイズ変化、ディレクトリ・DBの管理領域、他プロセスの書込みはこの容量計算に含まれない。PEのスタック予約は128 KiB。
+
+## Stage 1 / Error 0x57 / CoInitialize の修正
+
+旧版は非対応のCoInitializeを名前で探していた。解析済みole32.dllのexportにも存在せず、純正mstransfer.exeはCoInitializeExをimportしている。CoInitializeEx(NULL, COINIT_MULTITHREADED=0)へ修正した。Find: はGetProcAddressWによる検索、Call: は関数実行での失敗を区別する。S_FALSEも成功としてCoUninitializeと対応させる。実機でこの先の初期化に成功するかは未確認。
+
+根拠: [Microsoft CE CoInitialize](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms863914%28v%3Dmsdn.10%29)、[CoInitializeEx](https://learn.microsoft.com/en-us/previous-versions/windows/embedded/ms863915%28v%3Dmsdn.10%29)。

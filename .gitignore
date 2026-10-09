@@ -39,3 +39,4 @@ __pycache__/
 /analysis/mtp-export/*.asm
 /analysis/mtp-export/*.txt
 /analysis/mtp-export/*.json
+/ce-mtp-export-arm/

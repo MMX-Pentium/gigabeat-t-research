@@ -93,6 +93,9 @@ def pe_image(elf, apis, ordinal_map):
 def main():
     p=argparse.ArgumentParser(); p.add_argument('--llvm',type=Path,default=ROOT/'tools/toolchain/clang+llvm-23.1.3-x86_64-pc-windows-msvc/bin'); a=p.parse_args()
     out=HERE/'generated'; out.mkdir(exist_ok=True)
+    ole=pefile.PE(str(ROOT/'gbt_update_1_2_us/FW/nkbin_dump/ole32.dll'))
+    ole_names={e.name.decode() for e in ole.DIRECTORY_ENTRY_EXPORT.symbols if e.name}
+    if not {'CoInitializeEx','CoUninitialize'} <= ole_names: raise ValueError('Native CE COM exports missing')
     exports=pefile.PE(str(ROOT/'gbt_update_1_2_us/FW/nkbin_dump/coredll.dll'))
     ordinal_map={s.name.decode():s.ordinal for s in exports.DIRECTORY_ENTRY_EXPORT.symbols if s.name}
     import re
