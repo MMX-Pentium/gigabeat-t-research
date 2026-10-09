@@ -62,7 +62,11 @@ atftp --option "blksize 8192" --get --remote-file INDEX --local-file index.txt <
 .\tools\ce-tftp\deploy.ps1
 ```
 
-既定は機器番号0、ストレージID `s10001`。別の場合は `-Device` と `-Parent` を指定する。EXEをFirmware形式で送るため、USB切断後に端末が再起動する場合がある。送信後はUSBを外し、KeyFilerの `\Hard Disk2\firmware\TftpServer.exe` を選んで起動する。
+既定は機器番号0、ストレージID `s10001`。別の場合は `-Device` と `-Parent` を指定する。
+
+素の `send --format firmware` はFirmware形式のオブジェクトを置くだけで、**ベンダー操作0x9204を発行しないため `\Hard Disk2\firmware` へ確定配置されない**。`mtp-send`で0x9204まで発行するのは `send-cescript` だけなので、`deploy.ps1` はこれを使い、起動用CEScript（既定は既存のKeyFiler起動 `app:\Hard Disk2\firmware\KeyFiler.exe`）を同内容で送り直す。別のアプリを起動している端末では `-Script` で実際のCEScriptを指定する。
+
+送信後はUSBを外す。配送経路によって端末が自動再起動する。再起動後のKeyFilerで `\Hard Disk2\firmware\TftpServer.exe` を選んで起動する。
 
 ## ビルドと検証
 
@@ -80,6 +84,8 @@ python tools\ce-tftp\test_emulation.py
 これはソケット・ファイル・スレッド・ウィンドウをPythonスタブで置き換えた検証であり、実機のWLAN接続、DHCP、ROMファイルシステム、割り込みタイミングは対象外。**実機動作は未確認。**
 
 - `TftpServer.exe`: 167,424 バイト、SHA-256 `a5f31ae74b839ef3b993eb9a0443c4289bc7b4781adaa0207a204b0a607739b8`
+
+2026-10-09: 接続実機へ `TftpServer.exe` 167,424バイトとKeyFiler起動CEScript 62バイトをFirmware形式で送信し、両方の転送確定と0x9204の発行に成功した（MTP応答 `0x2001`、KeyFiler配送時と同一）。**USB切断・再起動後の配置、ファイラーからの起動、WiFi経由の実際のTFTP読み書きは未確認。**
 
 ## 制限と注意
 
