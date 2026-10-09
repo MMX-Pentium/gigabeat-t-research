@@ -12,6 +12,8 @@
 /tools/toolchain/
 /tools/ce-filer/generated/
 /tools/ce-regedit/generated/
+/tools/ce-wifi/generated/
+/ce-wifi-arm.zip
 /ce-filer-arm.zip
 *.jsonl
 __pycache__/
@@ -25,3 +27,6 @@ __pycache__/
 /analysis/historical/*.c
 /analysis/historical/README
 /analysis/builtin-apps/*.json
+/analysis/wifi/*.json
+/analysis/wifi/*.asm
+/analysis/wifi/*.txt

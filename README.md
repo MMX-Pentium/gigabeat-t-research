@@ -5,6 +5,8 @@
 - [キー専用CEファイラー](tools/ce-filer/README.md)
 - [キー専用CEレジストリエディタ](tools/ce-regedit/README.md)
 - [内蔵診断アプリの調査](analysis/builtin-apps/report.md)
+- [MET802の無線LAN電源制御の解析](analysis/wifi/REPORT.md)
+- [無線LAN電源の復帰を試みる常駐アプリ](tools/ce-wifi/README.md)
 
 MTPツールは`tools/mtp-sender/dist/mtp-send.exe`へビルドする。原ファームウェア・展開モジュール・生成EXEはGit管理から除外している。解析スクリプトの入力は作業フォルダーの`gbt_update_1_2_us`。
 
