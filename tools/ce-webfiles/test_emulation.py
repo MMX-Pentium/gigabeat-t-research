@@ -30,10 +30,10 @@ class Machine:
             a = STUB+i*4; self.api[a] = names[imp.ordinal]
             self.uc.mem_write(imp.address, struct.pack('<I', a))
         self.dynamic = {}
-        for i, name in enumerate(('recv','send','closesocket','socket','bind','listen','accept','setsockopt','WSAStartup','WSACleanup','WSAGetLastError','select','shutdown')):
+        for i, name in enumerate(('recv','send','closesocket','socket','bind','listen','accept','setsockopt','WSAStartup','WSACleanup','WSAGetLastError','select','shutdown','ioctlsocket')):
             a = STUB+0x1000+i*4; self.api[a] = name
             self.dynamic[name] = a
-            symbol = {'recv':'pRecv','send':'pSend','closesocket':'pClose','socket':'pSocket','bind':'pBind','listen':'pListen','accept':'pAccept','setsockopt':'pSetSockOpt','WSAStartup':'pStartup','WSACleanup':'pCleanup','select':'pSelect','shutdown':'pShutdown'}.get(name)
+            symbol = {'recv':'pRecv','send':'pSend','closesocket':'pClose','socket':'pSocket','bind':'pBind','listen':'pListen','accept':'pAccept','setsockopt':'pSetSockOpt','WSAStartup':'pStartup','WSACleanup':'pCleanup','select':'pSelect','shutdown':'pShutdown','ioctlsocket':'pIoctl','WSAGetLastError':'pWsaError'}.get(name)
             if symbol in self.syms: self.putint(symbol, a)
         self.putbytes('token', TOKEN.encode()+b'\0')
         self.error = 0; self.calls = []; self.input = b''; self.output = bytearray()
@@ -74,6 +74,8 @@ class Machine:
             count=min(len(self.input),a(2),self.recv_limit)
             if count: uc.mem_write(a(1),self.input[:count]);self.input=self.input[count:]
             ret=count
+            if self.faults.pop('recv_wouldblock',False):
+                self.input=bytes(uc.mem_read(a(1),count))+self.input;ret=0xffffffff
         elif n=='send':
             count=min(a(2),self.send_limit); self.output.extend(uc.mem_read(a(1),count));ret=count
         elif n in ('closesocket','WSACleanup'): self.calls.append((n,a(0)))
@@ -82,19 +84,28 @@ class Machine:
             self.calls.append((n,a(0),a(2),struct.unpack('<I',uc.mem_read(a(3),4))[0]));ret=0
         elif n=='shutdown': self.calls.append((n,a(0),a(1)));ret=0
         elif n=='select':
-            assert struct.unpack('<I',uc.mem_read(a(1),4))[0]==1
+            fd=a(1) or a(2)
+            assert struct.unpack('<I',uc.mem_read(fd,4))[0]==1
             wait=struct.unpack('<ii',uc.mem_read(a(4),8))
-            sock=struct.unpack('<I',uc.mem_read(a(1)+4,4))[0]
+            sock=struct.unpack('<I',uc.mem_read(fd+4,4))[0]
             self.calls.append((n,sock,wait))
-            if wait==(0,250000): self.putint('stopFlag',1);ret=0
+            if sock==8:
+                if self.faults.pop('accept_ready',False):ret=1
+                else:self.putint('stopFlag',1);ret=0
             else:
-                assert wait==(0,50000)
-                ret=int(bool(self.input))
+                assert wait[0]==0 and 0<wait[1]<=250000
+                ret=1 if a(2) else int(bool(self.input))
+        elif n=='WSAGetLastError':ret=self.faults.get('wsa_error',10035)
+        elif n=='ioctlsocket':
+            assert a(1)==0x8004667e
+            assert struct.unpack('<I',uc.mem_read(a(2),4))[0]==1
+            self.calls.append((n,a(0)));ret=0
         elif n=='LoadLibraryW': self.calls.append((n,self.wstr(a(0))));ret=44
         elif n=='GetProcAddressW': ret=self.dynamic[self.wstr(a(1))]
         elif n=='FreeLibrary': self.calls.append((n,a(0)));ret=1
         elif n=='WSAStartup': ret=0
         elif n=='socket': ret=8
+        elif n=='accept': ret=7
         elif n in ('bind','listen'): ret=0
         elif n=='PostMessageW': self.calls.append((n,a(1)));ret=1
         elif n=='LocalAlloc': ret=self.heap_next; self.heap_next+=(a(1)+15)&~15
@@ -296,7 +307,7 @@ def run(base):
         m.input=b'x'*100000
         m.call('finishClient',7)
         assert ('shutdown',7,1) in m.calls
-        assert ('setsockopt',7,0x1006,50) in m.calls
+        assert not any(c[0]=='setsockopt' for c in m.calls)
         assert 0<len(m.input)<100000 and 100000-len(m.input)<=65536
         assert not any(c[0]=='closesocket' for c in m.calls)
     check('Response shutdown drains a bounded amount of unread body',drain)
@@ -304,8 +315,28 @@ def run(base):
         name='日'*100+'.bin'
         code,_=m.request(url('/upload','&path=&name='+quote(name)), 'POST', b'long')
         assert code==200 and m.contents[ROOT+'\\'+name]==b'long'
-        assert ('setsockopt',7,0x1006,15000) in m.calls
+        assert not any(c[0]=='setsockopt' for c in m.calls)
     check('Long Japanese URL and upload timeout',long_name)
+    def idle(m):
+        m.input=b'';m.call('handleClient',7)
+        assert m.ticks>=2000 and not m.output
+        assert not any(c[0]=='recv' for c in m.calls)
+    check('Idle header connection expires without unsupported socket options',idle)
+    def stalled_body(m):
+        before=set(m.nodes)
+        m.input=('POST '+url('/upload','&path=&name=stalled.bin')+' HTTP/1.1\r\nHost: x\r\nContent-Length: 20\r\n\r\nshort').encode()
+        m.call('handleClient',7)
+        assert m.ticks>=15000 and set(m.nodes)==before
+    check('Stalled nonblocking upload expires and removes temporary file',stalled_body)
+    def accepted(m):
+        m.faults['accept_ready']=True;m.faults['recv_wouldblock']=True
+        m.input=b'GET / HTTP/1.1\r\nHost: x\r\n\r\n'
+        m.call('serve',0)
+        assert ('ioctlsocket',7) in m.calls
+        assert bytes(m.output).startswith(b'HTTP/1.1 200')
+        assert m.calls.count(('closesocket',7))==1
+        assert not any(c[0]=='setsockopt' for c in m.calls)
+    check('Accepted nonblocking connection retries WSAEWOULDBLOCK and serves browser',accepted)
     return results
 
 if __name__=='__main__':
