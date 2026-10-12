@@ -13,6 +13,9 @@
 /tools/ce-filer/generated/
 /tools/ce-regedit/generated/
 /tools/ce-wifi/generated/
+/tools/ce-webfiles/generated/
+/ce-webfiles-arm.zip
+/ce-webfiles-arm/
 /tools/ce-diskdump/generated/
 /tools/ce-compat/generated/
 /tools/ce-mtp-export/generated/
